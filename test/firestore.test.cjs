@@ -63,6 +63,10 @@ test.before(async () => {
     "conversations/private",
     "users/alice/notificationSettings/room",
     "users/bob/notifications/image-notify",
+    "userDirectory/directory-user",
+    "users/directory-user",
+    "usernames/directory_user",
+    "usernames/directory_new",
     "users/alice",
     "users/bob",
     "usernames/alice",
@@ -334,4 +338,54 @@ test("Firestore rules protect username changes and permit valid image messages",
     }, { timestamp: true })
   ]);
   assert.equal(result.status, 403, result.body);
+});
+
+test("the opt-in directory protects names and stays synchronized with usernames", { skip: !host }, async () => {
+  const uid = "directory-user";
+  const auth = token(uid);
+  const path = `userDirectory/${uid}`;
+  const directory = {
+    username: "directory_user", firstName: "Élodie", lastName: "Smith",
+    firstNameLower: "élodie", lastNameLower: "smith"
+  };
+  let result = await commit("owner", [
+    update(`users/${uid}`, { username: "directory_user" }, { timestamp: true }),
+    update("usernames/directory_user", { uid })
+  ]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(auth, [update(path, { ...directory, firstName: "   ", firstNameLower: "   " })]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(auth, [update(path, { ...directory, firstNameLower: true })]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(auth, [update(path, { ...directory, username: "bob" })]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(token("bob"), [update(path, directory)]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(auth, [update(path, directory)]);
+  assert.equal(result.status, 200, result.body);
+
+  const url = `http://${host}/v1/${root}`;
+  const get = (suffix, bearer) => fetch(`${url}/${suffix}`, {
+    headers: bearer ? { authorization: `Bearer ${bearer}` } : {}
+  });
+  assert.equal((await get(path, token("bob"))).status, 200);
+  assert.equal((await get(path)).status, 403);
+  assert.equal((await get("users", token("bob"))).status, 403);
+  assert.equal((await get("usernames", token("bob"))).status, 403);
+  assert.equal((await get("usernames/directory_user", token("bob"))).status, 200);
+  result = await commit(token("bob"), [{ delete: `${root}/${path}` }]);
+  assert.equal(result.status, 403, result.body);
+
+  const rename = [
+    update("usernames/directory_new", { uid }, { create: true }),
+    update(`users/${uid}`, { username: "directory_new" }, { mask: true }),
+    { delete: `${root}/usernames/directory_user` }
+  ];
+  result = await commit(auth, rename);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(auth, [...rename, update(path, { ...directory, username: "directory_new" })]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(auth, [{ delete: `${root}/${path}` }]);
+  assert.equal(result.status, 200, result.body);
+  assert.equal((await get(path, token("bob"))).status, 404);
 });

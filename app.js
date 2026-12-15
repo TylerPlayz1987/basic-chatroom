@@ -18,8 +18,10 @@ import {
   connectFirestoreEmulator,
   deleteDoc,
   doc,
+  endAt,
   arrayUnion,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   getFirestore,
@@ -30,6 +32,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAt,
   updateDoc,
   where,
   writeBatch
@@ -86,6 +89,10 @@ const settingsDisplayName = document.querySelector("#settings-display-name");
 const settingsCustomStatus = document.querySelector("#settings-custom-status");
 const settingsPhotoUrl = document.querySelector("#settings-photo-url");
 const settingsDarkMode = document.querySelector("#settings-dark-mode");
+const settingsSearchable = document.querySelector("#settings-searchable");
+const settingsSearchableNames = document.querySelector("#settings-searchable-names");
+const settingsFirstName = document.querySelector("#settings-first-name");
+const settingsLastName = document.querySelector("#settings-last-name");
 const profileStatus = document.querySelector("#profile-status");
 const passwordForm = document.querySelector("#password-form");
 const passwordStatus = document.querySelector("#password-status");
@@ -104,6 +111,9 @@ const leaveRoomDialog = document.querySelector("#leave-room-dialog");
 const confirmLeaveRoomButton = document.querySelector("#confirm-leave-room");
 const deleteMessageDialog = document.querySelector("#delete-message-dialog");
 const removeMemberDialog = document.querySelector("#remove-member-dialog");
+const dmUsernameInput = document.querySelector("#dm-username");
+const dmSearchStatus = document.querySelector("#dm-search-status");
+const dmSearchResults = document.querySelector("#dm-search-results");
 
 let currentUser = null;
 let currentProfile = null;
@@ -118,7 +128,6 @@ let messageUnsubscribe = null;
 let notificationUnsubscribe = null;
 let unreadNotificationUnsubscribe = null;
 let notificationSettingsUnsubscribe = null;
-let profileUnsubscribe = null;
 let discoveryUnsubscribe = null;
 let conversationUnsubscribers = [];
 let discoveredRooms = [];
@@ -135,10 +144,12 @@ let pendingLeaveRoomId = null;
 let pendingDeleteMessage = null;
 let pendingMemberRemoval = null;
 let removingMember = false;
+let settingsLoadGeneration = 0;
+let settingsDirectoryLoaded = false;
+let dmSearchGeneration = 0;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
 const profileCache = new Map();
-const listedProfileIds = new Set();
 const extraProfileUnsubscribers = new Map();
 const pendingProfiles = new Map();
 const conversationCache = new Map();
@@ -324,18 +335,15 @@ function clearSessionListeners() {
   notificationUnsubscribe?.();
   unreadNotificationUnsubscribe?.();
   notificationSettingsUnsubscribe?.();
-  profileUnsubscribe?.();
   discoveryUnsubscribe?.();
   conversationUnsubscribers.forEach((unsubscribe) => unsubscribe());
   extraProfileUnsubscribers.forEach((unsubscribe) => unsubscribe());
   extraProfileUnsubscribers.clear();
-  listedProfileIds.clear();
   pendingProfiles.clear();
   messageUnsubscribe = null;
   notificationUnsubscribe = null;
   unreadNotificationUnsubscribe = null;
   notificationSettingsUnsubscribe = null;
-  profileUnsubscribe = null;
   discoveryUnsubscribe = null;
   discoveredRooms = [];
   conversationUnsubscribers = [];
@@ -344,6 +352,12 @@ function clearSessionListeners() {
 function resetSessionView() {
   sessionGeneration++;
   conversationGeneration++;
+  settingsLoadGeneration++;
+  settingsDirectoryLoaded = false;
+  dmSearchGeneration++;
+  dmUsernameInput.value = "";
+  dmSearchResults.replaceChildren();
+  dmSearchStatus.textContent = "";
   clearSessionListeners();
   activeUid = null;
   currentUser = null;
@@ -414,29 +428,7 @@ async function activateUser(user) {
     chatApp.hidden = false;
     setStatus("Loading chat…");
 
-    const profiles = await getDocs(query(collection(db, "users"), limit(500)));
-    if (generation !== sessionGeneration) return;
-    profiles.forEach((profile) => {
-      listedProfileIds.add(profile.id);
-      profileCache.set(profile.id, profile.data());
-    });
     profileCache.set(user.uid, currentProfile);
-
-    profileUnsubscribe = onSnapshot(query(collection(db, "users"), limit(500)), (snapshot) => {
-      if (generation !== sessionGeneration) return;
-      listedProfileIds.clear();
-      snapshot.forEach((profile) => {
-        listedProfileIds.add(profile.id);
-        profileCache.set(profile.id, profile.data());
-        if (profile.id === currentUser?.uid) applyProfile(profile.data());
-      });
-      syncExtraProfiles();
-      refreshProfileViews();
-    }, (error) => {
-      if (generation !== sessionGeneration) return;
-      console.error("Could not update profiles:", error);
-      setStatus(`Could not update profiles. ${readableError(error)}`);
-    });
     subscribeToConversations();
     subscribeToNotificationSettings(user.uid);
     syncExtraProfiles();
@@ -469,13 +461,13 @@ function syncExtraProfiles() {
     ...activeMessages.map((message) => message.senderId)
   ]);
   for (const [uid, unsubscribe] of extraProfileUnsubscribers) {
-    if (!needed.has(uid) || listedProfileIds.has(uid)) {
+    if (!needed.has(uid)) {
       unsubscribe();
       extraProfileUnsubscribers.delete(uid);
     }
   }
   for (const uid of needed) {
-    if (listedProfileIds.has(uid) || extraProfileUnsubscribers.has(uid)) continue;
+    if (extraProfileUnsubscribers.has(uid)) continue;
     const unsubscribe = onSnapshot(doc(db, "users", uid), (snapshot) => {
       if (generation !== sessionGeneration) return;
       if (snapshot.exists()) {
@@ -1209,28 +1201,74 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#open-settings").addEventListener("click", () => {
+function updateSearchableInputs() {
+  settingsSearchableNames.hidden = !settingsSearchable.checked;
+  settingsFirstName.required = settingsSearchable.checked;
+  settingsLastName.required = settingsSearchable.checked;
+}
+
+settingsSearchable.addEventListener("change", updateSearchableInputs);
+
+document.querySelector("#open-settings").addEventListener("click", async () => {
+  const generation = sessionGeneration;
+  const load = ++settingsLoadGeneration;
+  const uid = currentUser.uid;
   settingsUsername.value = currentProfile.username;
   settingsDisplayName.value = currentProfile.displayName ?? "";
   settingsCustomStatus.value = currentProfile.customStatus ?? "";
   settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
   settingsDarkMode.checked = currentProfile.darkMode ?? false;
-  profileStatus.textContent = "";
+  settingsSearchable.checked = false;
+  settingsSearchable.disabled = true;
+  settingsFirstName.value = "";
+  settingsLastName.value = "";
+  updateSearchableInputs();
+  settingsDirectoryLoaded = false;
+  const saveButton = profileForm.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  profileStatus.textContent = "Loading profile settings…";
   passwordStatus.textContent = "";
   passwordForm.reset();
   settingsDialog.showModal();
+  try {
+    const directory = await getDocFromServer(doc(db, "userDirectory", uid));
+    if (generation !== sessionGeneration || load !== settingsLoadGeneration || !settingsDialog.open) return;
+    settingsSearchable.checked = directory.exists();
+    settingsSearchable.disabled = false;
+    settingsFirstName.value = directory.exists() ? directory.data().firstName : "";
+    settingsLastName.value = directory.exists() ? directory.data().lastName : "";
+    updateSearchableInputs();
+    settingsDirectoryLoaded = true;
+    saveButton.disabled = false;
+    profileStatus.textContent = "";
+  } catch (error) {
+    if (generation !== sessionGeneration || load !== settingsLoadGeneration || !settingsDialog.open) return;
+    console.error("Could not load directory settings:", error);
+    profileStatus.textContent = `Could not load search settings. Close settings and try again. ${readableError(error)}`;
+  }
 });
 
 document.querySelector("#close-settings").addEventListener("click", () => settingsDialog.close());
-settingsDialog.addEventListener("close", () => passwordForm.reset());
+settingsDialog.addEventListener("close", () => {
+  settingsLoadGeneration++;
+  settingsDirectoryLoaded = false;
+  passwordForm.reset();
+});
 
 profileForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!settingsDirectoryLoaded) {
+    profileStatus.textContent = "Search settings are not loaded. Close settings and try again.";
+    return;
+  }
   const username = normalizeUsername(settingsUsername.value);
   const displayName = settingsDisplayName.value.trim();
   const customStatus = settingsCustomStatus.value.trim();
   const photoUrl = settingsPhotoUrl.value.trim();
   const darkMode = settingsDarkMode.checked;
+  const searchable = settingsSearchable.checked;
+  const firstName = settingsFirstName.value.trim();
+  const lastName = settingsLastName.value.trim();
   if (!validUsername(username)) {
     profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
     return;
@@ -1239,29 +1277,50 @@ profileForm.addEventListener("submit", async (event) => {
     profileStatus.textContent = "Use a display name up to 40 characters, a status up to 100 characters, and a valid HTTPS picture link.";
     return;
   }
+  if (searchable && (!firstName || !lastName || firstName.length > 60 || lastName.length > 60)) {
+    profileStatus.textContent = "Enter a first name and last name, each up to 60 characters, to be searchable.";
+    return;
+  }
 
   const saveButton = profileForm.querySelector('button[type="submit"]');
   saveButton.disabled = true;
   profileStatus.textContent = "Saving…";
   try {
     const uid = currentUser.uid;
+    const generation = sessionGeneration;
     const userRef = doc(db, "users", uid);
+    const directoryRef = doc(db, "userDirectory", uid);
     const updatedProfile = await runTransaction(db, async (transaction) => {
       const userSnapshot = await transaction.get(userRef);
       if (!userSnapshot.exists()) throw new Error("Your chat profile was not found.");
       const previousProfile = userSnapshot.data();
+      const directorySnapshot = await transaction.get(directoryRef);
+      let newNameRef;
       if (username !== previousProfile.username) {
-        const newNameRef = doc(db, "usernames", username);
+        newNameRef = doc(db, "usernames", username);
         const newNameSnapshot = await transaction.get(newNameRef);
         if (newNameSnapshot.exists()) throw new Error("That username is already taken. Choose another one.");
+      }
+      if (generation !== sessionGeneration || currentUser?.uid !== uid) {
+        throw new Error("Your session changed. Please sign in again.");
+      }
+      if (newNameRef) {
         transaction.set(newNameRef, { uid });
         transaction.delete(doc(db, "usernames", previousProfile.username));
       }
       const changes = { username, displayName, customStatus, photoUrl, darkMode };
       transaction.update(userRef, changes);
+      if (searchable) {
+        transaction.set(directoryRef, {
+          username, firstName, lastName,
+          firstNameLower: firstName.toLowerCase(), lastNameLower: lastName.toLowerCase()
+        });
+      } else if (directorySnapshot.exists()) {
+        transaction.delete(directoryRef);
+      }
       return { ...previousProfile, ...changes };
     });
-    if (currentUser?.uid === uid) {
+    if (generation === sessionGeneration && currentUser?.uid === uid) {
       applyProfile(updatedProfile);
       renderConversations();
       if (activeConversation) renderMessages({ preserveScroll: true });
@@ -1271,7 +1330,7 @@ profileForm.addEventListener("submit", async (event) => {
     console.error("Could not save profile:", error);
     profileStatus.textContent = readableError(error);
   } finally {
-    saveButton.disabled = false;
+    saveButton.disabled = !settingsDirectoryLoaded;
   }
 });
 
@@ -1680,9 +1739,66 @@ roomForm.addEventListener("submit", async (event) => {
   }
 });
 
+dmUsernameInput.addEventListener("input", () => {
+  dmSearchGeneration++;
+  dmSearchResults.replaceChildren();
+  dmSearchStatus.textContent = "";
+});
+
+document.querySelector("#dm-search").addEventListener("click", async () => {
+  const search = dmUsernameInput.value.trim().toLowerCase();
+  const generation = sessionGeneration;
+  const searchId = ++dmSearchGeneration;
+  dmSearchResults.replaceChildren();
+  if (!search) {
+    dmSearchStatus.textContent = "Enter a username or name to search.";
+    return;
+  }
+  dmSearchStatus.textContent = "Searching…";
+  try {
+    const directory = collection(db, "userDirectory");
+    const results = await Promise.all(["username", "firstNameLower", "lastNameLower"].map((field) => (
+      getDocsFromServer(query(
+        directory, orderBy(field), startAt(search), endAt(`${search}\u{10ffff}`), limit(10)
+      ))
+    )));
+    if (generation !== sessionGeneration || searchId !== dmSearchGeneration) return;
+    const matches = new Map();
+    for (const result of results) {
+      for (const entry of result.docs) {
+        if (entry.id !== currentUser.uid) matches.set(entry.id, entry.data());
+      }
+    }
+    const users = [...matches.values()]
+      .sort((a, b) => a.username.localeCompare(b.username))
+      .slice(0, 10);
+    for (const user of users) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${user.firstName} ${user.lastName} (@${user.username})`;
+      button.addEventListener("click", () => {
+        dmUsernameInput.value = user.username;
+        dmSearchGeneration++;
+        dmSearchResults.replaceChildren();
+        dmSearchStatus.textContent = `Selected @${user.username}. Choose Start DM.`;
+      });
+      item.append(button);
+      dmSearchResults.append(item);
+    }
+    dmSearchStatus.textContent = users.length
+      ? "Select a person, then choose Start DM. Showing up to 10 matches."
+      : "No searchable users found. You can still enter an exact username.";
+  } catch (error) {
+    if (generation !== sessionGeneration || searchId !== dmSearchGeneration) return;
+    console.error("Could not search people:", error);
+    dmSearchStatus.textContent = `Could not search people. ${readableError(error)}`;
+  }
+});
+
 document.querySelector("#dm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const username = normalizeUsername(document.querySelector("#dm-username").value);
+  const username = normalizeUsername(dmUsernameInput.value);
   if (!validUsername(username)) {
     setStatus("Enter a username containing 3–20 lowercase letters, numbers, or underscores.");
     return;
@@ -1720,7 +1836,10 @@ document.querySelector("#dm-form").addEventListener("submit", async (event) => {
         return { id: conversationRef.id, ...data };
       });
     }
-    document.querySelector("#dm-username").value = "";
+    dmUsernameInput.value = "";
+    dmSearchGeneration++;
+    dmSearchResults.replaceChildren();
+    dmSearchStatus.textContent = "";
     await openConversation(conversation);
   } catch (error) {
     console.error("Could not start DM:", error);

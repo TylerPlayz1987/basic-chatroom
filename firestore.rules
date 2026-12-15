@@ -157,7 +157,8 @@ service cloud.firestore {
     }
 
     match /usernames/{username} {
-      allow get, list: if signedIn();
+      allow get: if signedIn();
+      allow list: if false;
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['uid'])
         && request.resource.data.uid == request.auth.uid
@@ -178,8 +179,36 @@ service cloud.firestore {
       allow update: if false;
     }
 
+    match /userDirectory/{userId} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasAll([
+          'username', 'firstName', 'lastName', 'firstNameLower', 'lastNameLower'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'username', 'firstName', 'lastName', 'firstNameLower', 'lastNameLower'
+        ])
+        && request.resource.data.firstName is string
+        && request.resource.data.firstName.size() <= 60
+        && request.resource.data.firstName.matches('.*\\S.*')
+        && request.resource.data.lastName is string
+        && request.resource.data.lastName.size() <= 60
+        && request.resource.data.lastName.matches('.*\\S.*')
+        && request.resource.data.firstNameLower is string
+        && request.resource.data.firstNameLower.size() > 0
+        && request.resource.data.firstNameLower.size() <= 120
+        && request.resource.data.lastNameLower is string
+        && request.resource.data.lastNameLower.size() > 0
+        && request.resource.data.lastNameLower.size() <= 120
+        && existsAfter(/databases/$(database)/documents/users/$(userId))
+        && request.resource.data.username
+          == getAfter(/databases/$(database)/documents/users/$(userId)).data.username;
+      allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
     match /users/{userId} {
-      allow get, list: if signedIn();
+      allow get: if signedIn();
+      allow list: if false;
       allow create: if signedIn()
         && request.auth.uid == userId
         && request.resource.data.keys().hasAll(['username', 'createdAt'])
@@ -219,7 +248,10 @@ service cloud.firestore {
         && (request.resource.data.username == resource.data.username
           || !existsAfter(
             /databases/$(database)/documents/usernames/$(resource.data.username)
-          ));
+          ))
+        && (!existsAfter(/databases/$(database)/documents/userDirectory/$(userId))
+          || getAfter(/databases/$(database)/documents/userDirectory/$(userId)).data.username
+            == request.resource.data.username);
       allow delete: if false;
 
       match /notificationSettings/{conversationId} {

@@ -73,6 +73,9 @@ function createApp(initialProfile, overrides = {}) {
     .replace(/import\s*(\{[\s\S]*?\})\s*from\s*"[^"]+";/g, "const $1 = firebase;");
   const context = vm.createContext({
     firebase,
+    URL,
+    URLSearchParams,
+    window: { location: { hostname: "localhost", search: "" } },
     document: {
       querySelector: element,
       querySelectorAll: () => [],
@@ -147,10 +150,10 @@ test("stale activation cannot restore state or sign out a replacement session", 
   assert.equal(signOuts, 0);
 });
 
-test("sign-out invalidates pending profile lists and clears sensitive view state", async () => {
+test("sign-out invalidates a pending profile load and clears sensitive view state", async () => {
   let resolveProfiles;
   const app = createApp({ username: "member" }, {
-    getDocs: () => new Promise((resolve) => { resolveProfiles = resolve; })
+    getDoc: () => new Promise((resolve) => { resolveProfiles = resolve; })
   });
   const activation = app.run('activateUser({ uid: "user-1" })');
   await new Promise(setImmediate);
@@ -159,7 +162,7 @@ test("sign-out invalidates pending profile lists and clears sensitive view state
   app.element("#reply-preview-text").textContent = "private quote";
   app.element("#conversation-title").textContent = "private room";
   app.run("resetSessionView()");
-  resolveProfiles({ forEach() { throw new Error("stale result used"); } });
+  resolveProfiles({ exists() { throw new Error("stale result used"); } });
   await activation;
   assert.equal(app.element("#passcode").value, "");
   assert.equal(app.element("#message").value, "");

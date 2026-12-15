@@ -323,10 +323,39 @@
         margin: 18px 0;
       }
 
+      #settings-dialog,
       #room-settings-dialog,
       #discover-dialog {
         max-height: 85vh;
         overflow-y: auto;
+      }
+
+      #settings-searchable {
+        appearance: none;
+        width: 42px;
+        height: 24px;
+        padding: 2px;
+        border-radius: 12px;
+        background: #747b84;
+        cursor: pointer;
+      }
+
+      #settings-searchable::before {
+        display: block;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: #fff;
+        content: "";
+      }
+
+      #settings-searchable:checked::before {
+        transform: translateX(18px);
+      }
+
+      #settings-searchable:checked,
+      html[data-theme="dark"] #settings-searchable:checked {
+        background: #1a73e8;
       }
 
       #room-settings-dialog label {
@@ -544,9 +573,12 @@
           <button id="create-room" type="button">Create a chatroom</button>
           <button id="find-public-rooms" type="button">Find public rooms</button>
           <form id="dm-form">
-            <input id="dm-username" autocomplete="off" placeholder="Username for a DM" aria-label="Username for a direct message" required>
+            <input id="dm-username" autocomplete="off" placeholder="Username or name" aria-label="Username or name for a direct message" required>
+            <button id="dm-search" type="button">Search people</button>
             <button type="submit">Start DM</button>
           </form>
+          <p id="dm-search-status" role="status" aria-live="polite"></p>
+          <ul id="dm-search-results" class="conversation-list" aria-label="People search results"></ul>
           <h2>Public rooms</h2>
           <ul id="public-rooms" class="conversation-list"></ul>
           <h2>Private rooms</h2>
@@ -705,6 +737,18 @@
         <label class="checkbox-label">
           <input id="settings-dark-mode" type="checkbox"> Dark mode
         </label>
+        <label class="checkbox-label">
+          <input id="settings-searchable" type="checkbox" role="switch"> Searchable for DMs
+        </label>
+        <p>When enabled, signed-in users can find your first name, last name, and username.</p>
+        <div id="settings-searchable-names" hidden>
+          <label>First name
+            <input id="settings-first-name" maxlength="60" autocomplete="given-name">
+          </label>
+          <label>Last name
+            <input id="settings-last-name" maxlength="60" autocomplete="family-name">
+          </label>
+        </div>
         <button type="submit">Save profile</button>
         <p id="profile-status" role="status" aria-live="polite"></p>
       </form>

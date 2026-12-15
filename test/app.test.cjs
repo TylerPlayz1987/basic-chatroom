@@ -56,10 +56,13 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   const listeners = [];
   const emulatorCalls = [];
   let unreadFetchError = null;
+  let directoryReadError = null;
   let deleteError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
-  const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
+  const snapshot = (key) => ({
+    id: key.split("/").at(-1), exists: () => docs.has(key), data: () => docs.get(key)
+  });
   const firebase = {
     initializeApp: (config) => {
       emulatorCalls.push(["project", config.projectId]);
@@ -84,8 +87,22 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     doc: (base, ...parts) => parts.length ? parts.join("/") : `${base.path}/generated-${++nextId}`,
     collection: (base, ...parts) => ({ path: parts.join("/") }),
     getDoc: async (key) => snapshot(key),
+    getDocFromServer: async (key) => {
+      if (directoryReadError) throw directoryReadError;
+      return snapshot(key);
+    },
     getDocsFromServer: async (target) => {
       if (unreadFetchError) throw unreadFetchError;
+      if (target.base?.path === "userDirectory") {
+        const field = target.constraints.find((constraint) => constraint.order)?.order;
+        const start = target.constraints.find((constraint) => constraint.start)?.start;
+        const end = target.constraints.find((constraint) => constraint.end)?.end;
+        const results = [...docs.entries()]
+          .filter(([key, data]) => key.startsWith("userDirectory/") && data[field] >= start && data[field] <= end)
+          .slice(0, 10)
+          .map(([key]) => snapshot(key));
+        return { docs: results };
+      }
       if (target.base?.path === "users/alice/notifications") {
         return { docs: [...docs.entries()]
           .filter(([key, data]) => key.startsWith("users/alice/notifications/") && !data.read)
@@ -96,7 +113,9 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     getDocs: async () => ({ forEach() {}, docs: [] }),
     query: (base, ...constraints) => ({ base, constraints }),
     limit: () => ({}),
-    orderBy: () => ({}),
+    orderBy: (field) => ({ order: field }),
+    startAt: (value) => ({ start: value }),
+    endAt: (value) => ({ end: value }),
     where: (field, operator, value) => ({ field, operator, value }),
     onSnapshot: (target, next, error) => {
       const listener = { target, next, error };
@@ -157,6 +176,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     context, docs, batches, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; },
+    failDirectoryRead(error) { directoryReadError = error; },
     failDelete(error) { deleteError = error; }
   };
 }
@@ -192,7 +212,7 @@ function emitNotifications(app, unread, notifications) {
 test("profile changes reserve the new username and reject a taken name", async () => {
   const app = createApp();
   await signIn(app);
-  app.element("#open-settings").handlers.click();
+  await app.element("#open-settings").handlers.click();
   app.element("#settings-username").value = "new_name";
   app.element("#settings-display-name").value = "Alice";
   app.element("#settings-custom-status").value = "Building things";
@@ -211,6 +231,82 @@ test("profile changes reserve the new username and reject a taken name", async (
   assert.match(app.element("#profile-status").textContent, /already taken/);
   assert.equal(app.docs.get("users/alice").username, "new_name");
   assert.equal(app.docs.get("usernames/bob").uid, "bob");
+});
+
+test("directory opt-in requires names, follows username changes, and removes names on opt-out", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.element("#open-settings").handlers.click();
+  app.element("#settings-searchable").checked = true;
+  app.element("#settings-searchable").handlers.change();
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#profile-status").textContent, /first name and last name/);
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+
+  app.element("#settings-first-name").value = " Alice ";
+  app.element("#settings-last-name").value = " Example ";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.get("userDirectory/alice").firstName, "Alice");
+  assert.equal(app.docs.get("userDirectory/alice").lastNameLower, "example");
+  assert.equal(app.docs.get("users/alice").firstName, undefined);
+  app.element("#settings-username").value = "alice_new";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.get("userDirectory/alice").username, "alice_new");
+
+  app.element("#settings-searchable").checked = false;
+  app.element("#settings-searchable").handlers.change();
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+  await app.element("#open-settings").handlers.click();
+  assert.equal(app.element("#settings-first-name").value, "");
+});
+
+test("profile settings cannot overwrite directory preferences when loading fails", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("userDirectory/alice", {
+    username: "alice", firstName: "Alice", lastName: "Smith",
+    firstNameLower: "alice", lastNameLower: "smith"
+  });
+  app.failDirectoryRead(new Error("Server unavailable"));
+  await app.element("#open-settings").handlers.click();
+  assert.match(app.element("#profile-status").textContent, /Could not load search settings/);
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), true);
+  assert.match(app.element("#profile-status").textContent, /not loaded/);
+});
+
+test("people search finds opted-in name and username prefixes while exact usernames still work", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("userDirectory/bob", {
+    username: "bob", firstName: "Robert", lastName: "Smith",
+    firstNameLower: "robert", lastNameLower: "smith"
+  });
+  for (const search of ["BO", "rob", "smi"]) {
+    app.element("#dm-username").value = search;
+    await app.element("#dm-search").handlers.click();
+    const results = app.element("#dm-search-results").children;
+    assert.equal(results.length, 1);
+    assert.match(results[0].textContent, /Robert Smith \(@bob\)/);
+  }
+  app.docs.set("userDirectory/carol", {
+    username: "carol", firstName: "李", lastName: "王",
+    firstNameLower: "李", lastNameLower: "王"
+  });
+  app.element("#dm-username").value = "李";
+  await app.element("#dm-search").handlers.click();
+  assert.match(app.element("#dm-search-results").textContent, /李 王 \(@carol\)/);
+  app.element("#dm-username").value = "smi";
+  await app.element("#dm-search").handlers.click();
+  const button = app.element("#dm-search-results").children[0].children[0];
+  button.handlers.click();
+  assert.equal(app.element("#dm-username").value, "bob");
+  app.docs.delete("userDirectory/bob");
+  await app.element("#dm-search").handlers.click();
+  assert.equal(app.element("#dm-search-results").children.length, 0);
+  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("conversations/dm:alice:bob"), true);
 });
 
 test("passcode changes reauthenticate first", async () => {
@@ -477,7 +573,7 @@ test("muting rooms and DMs hides alerts and persists the setting", async () => {
   assert.equal(app.element("#notification-count").textContent, "1");
 });
 
-test("statuses update for conversation users outside the profile list", async () => {
+test("statuses update for conversation users", async () => {
   const app = createApp();
   await signIn(app);
   await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
@@ -501,17 +597,15 @@ test("profile refreshes preserve message scroll without changing message snapsho
   messages.scrollHeight = 1000;
   messages.scrollTop = 250;
 
-  const profiles = app.listeners.find((item) => item.target.base?.path === "users");
-  profiles.next({ forEach: (callback) => callback({
-    id: "alice", data: () => app.docs.get("users/alice")
-  }) });
+  const ownProfile = app.listeners.find((item) => item.target === "users/alice");
+  ownProfile.next({ exists: () => true, data: () => app.docs.get("users/alice") });
   assert.equal(messages.scrollTop, 250);
 
   const bob = app.listeners.find((item) => item.target === "users/bob");
   bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Away" }) });
   assert.equal(messages.scrollTop, 250);
 
-  app.element("#open-settings").handlers.click();
+  await app.element("#open-settings").handlers.click();
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
   assert.equal(messages.scrollTop, 250);
 
