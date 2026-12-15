@@ -27,7 +27,10 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
    single-field indexes; no additional composite index is required.
 5. Test sign-in, and create an account with an email, a unique username, and a
    passcode of at least 10 characters. Sign out and sign back in to check both
-   flows.
+   flows. If account setup was previously interrupted, sign in with that
+   email and passcode, choose an available username, and select **Finish account
+   setup**. This account-recovery update requires no new Firebase service,
+   setting, or rules change.
 
 Existing rooms need no manual data migration: their creator is treated as the
 initial owner, and admins start with no permissions until an owner grants them.
@@ -44,6 +47,8 @@ Image hosting is separate, and the image host may impose its own limits or fees.
 
 Use two test accounts in separate browsers or an incognito window.
 
+- [ ] Create an account with a username that is already taken. Choose a different
+      username in **Finish account setup**, then sign out and back in.
 - [ ] Sign in with both accounts and confirm existing rooms and DMs still open.
 - [ ] In **Settings**, save a custom status. Confirm the other account sees it
       beside your name in a message or the DM title. Reload, then clear the status
@@ -138,10 +143,28 @@ to make changes live. Emulator tests do not publish anything.
 
 Firebase prints a Hosting URL after deployment.
 
-If sign-in or account creation fails after deployment, check the message on the
-page and the browser console. Confirm that Email/Password sign-in is enabled,
-Firestore exists, and the current site and Firestore rules have been deployed
-to the same Firebase project. Redeploy after changing the code or rules.
+### If account creation or sign-in fails
+
+1. Note the message on the page. If the email already has an account, sign in
+   with it instead. An account with an unfinished profile will be prompted to
+   choose a username and finish setup; do not delete the account to retry.
+2. In Firebase Console, select the same project as `firebaseConfig` in `app.js`.
+   Check **Authentication → Sign-in method** and enable **Email/Password**.
+   Check that Firestore Database exists and that the rules from this repository
+   are deployed to that project.
+3. Check Firebase Authentication usage and signup quotas, any configured
+   password policy, API key restrictions, and App Check enforcement if enabled.
+   These settings can block signups even when the code and rules are correct.
+4. If the issue only occurs inside Google Sites, try the Firebase Hosting URL
+   directly and check whether the browser blocks site data in the embed.
+   Check the browser console for the error (do not share passwords or tokens).
+   Refresh after deployment and ensure the embedded URL points to the updated site.
+5. If sign-in says the email or passcode is incorrect, confirm the account is
+   listed under **Authentication → Users** in the project used by the site,
+   with Email/Password as a sign-in provider, and that it is not disabled.
+   Check for typos or use **Send passcode reset email**. The emulator at
+   `?emulator=1` has separate accounts from the live project. An ambiguous
+   sign-in error does not prove that the account is missing.
 
 ## Using the chat
 

@@ -578,11 +578,15 @@
       <p>Create an account with an email, username, and passcode, or sign in.</p>
       <form id="auth-form">
         <input id="email" type="email" autocomplete="email" placeholder="Email" aria-label="Email" required>
-        <input id="username" autocomplete="username" maxlength="20" placeholder="Username (3–20 lowercase letters, numbers, or _)" aria-label="Username">
+        <input id="username" autocomplete="username" maxlength="20" placeholder="Username (for new accounts)" aria-label="Username">
         <input id="passcode" type="password" autocomplete="current-password" placeholder="Passcode" aria-label="Passcode" required>
-        <div class="topbar-actions">
-          <button type="submit" name="action" value="create">Create account</button>
-          <button type="submit" name="action" value="signin">Sign in</button>
+        <div id="auth-actions" class="topbar-actions">
+          <button id="create-account" type="submit" name="action" value="create">Create account</button>
+          <button id="sign-in" type="submit" name="action" value="signin">Sign in</button>
+        </div>
+        <div id="profile-setup-actions" class="topbar-actions" hidden>
+          <button id="finish-profile-setup" type="button" name="action" value="finish">Finish account setup</button>
+          <button id="cancel-profile-setup" type="button">Use another account</button>
         </div>
       </form>
       <button id="reset-passcode" type="button">Send passcode reset email</button>
