@@ -8,6 +8,7 @@
     "ignore": [
       "firebase.json",
       "firestore.rules",
+      "test/**",
       ".*",
       "**/node_modules/**"
     ]

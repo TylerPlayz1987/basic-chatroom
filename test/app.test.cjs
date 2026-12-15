@@ -1,0 +1,357 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+class Element {
+  constructor(tag = "div") {
+    this.tag = tag;
+    this.children = [];
+    this.handlers = {};
+    this.dataset = {};
+    this.classList = { toggle() {} };
+    this.value = "";
+    this.hidden = false;
+  }
+  set textContent(value) { this.children = [{ textContent: value }]; }
+  get textContent() { return this.children.map((child) => child.textContent).join(""); }
+  get firstChild() { return this.children[0]; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  addEventListener(name, callback) { this.handlers[name] = callback; }
+  setAttribute(name, value) { this[name] = value; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.handlers.close?.(); }
+  reset() {}
+  focus() {}
+  setRangeText(text, start, end) {
+    this.value = this.value.slice(0, start) + text + this.value.slice(end);
+  }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  querySelector(selector) { return getElement(`${this.tag} ${selector}`); }
+}
+
+let elements;
+function getElement(selector) {
+  if (!elements.has(selector)) elements.set(selector, new Element(selector));
+  return elements.get(selector);
+}
+
+function createApp() {
+  elements = new Map();
+  const docs = new Map([
+    ["users/alice", { username: "alice", createdAt: "timestamp" }],
+    ["usernames/alice", { uid: "alice" }],
+    ["users/bob", { username: "bob", createdAt: "timestamp" }],
+    ["usernames/bob", { uid: "bob" }]
+  ]);
+  const user = { uid: "alice", email: "alice@example.com" };
+  const batches = [];
+  const passwordCalls = [];
+  const listeners = [];
+  let unreadFetchError = null;
+  let nextId = 0;
+  const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
+  const firebase = {
+    initializeApp: () => ({}),
+    getAuth: () => ({}),
+    getFirestore: () => ({}),
+    onAuthStateChanged: () => {},
+    signInWithEmailAndPassword: async () => ({ user }),
+    EmailAuthProvider: { credential: (email, password) => ({ email, password }) },
+    reauthenticateWithCredential: async (account, credential) => {
+      passwordCalls.push(["reauthenticate", credential.password]);
+      if (credential.password !== "old-password") throw new Error("Wrong current passcode");
+    },
+    updatePassword: async (account, password) => passwordCalls.push(["update", password]),
+    doc: (base, ...parts) => parts.length ? parts.join("/") : `${base.path}/generated-${++nextId}`,
+    collection: (base, ...parts) => ({ path: parts.join("/") }),
+    getDoc: async (key) => snapshot(key),
+    getDocsFromServer: async (target) => {
+      if (unreadFetchError) throw unreadFetchError;
+      if (target.base?.path === "users/alice/notifications") {
+        return { docs: [...docs.entries()]
+          .filter(([key, data]) => key.startsWith("users/alice/notifications/") && !data.read)
+          .map(([key]) => ({ ref: key })) };
+      }
+      return { forEach() {}, docs: [] };
+    },
+    getDocs: async () => ({ forEach() {}, docs: [] }),
+    query: (base, ...constraints) => ({ base, constraints }),
+    limit: () => ({}),
+    orderBy: () => ({}),
+    where: (field, operator, value) => ({ field, operator, value }),
+    onSnapshot: (target, next, error) => {
+      const listener = { target, next, error };
+      listeners.push(listener);
+      return () => { listener.closed = true; };
+    },
+    setDoc: async (key, value) => docs.set(key, value),
+    deleteDoc: async (key) => docs.delete(key),
+    serverTimestamp: () => "timestamp",
+    runTransaction: async (db, callback) => {
+      const writes = [];
+      const result = await callback({
+        get: async (key) => snapshot(key),
+        set: (key, value) => writes.push(() => docs.set(key, value)),
+        update: (key, value) => writes.push(() => docs.set(key, { ...docs.get(key), ...value })),
+        delete: (key) => writes.push(() => docs.delete(key))
+      });
+      writes.forEach((write) => write());
+      return result;
+    },
+    writeBatch: () => {
+      const writes = [];
+      return {
+        set: (key, value) => writes.push({ key, value }),
+        update: (key, value) => writes.push({ key, value }),
+        commit: async () => {
+          writes.forEach(({ key, value }) => {
+            if (docs.has(key)) docs.set(key, { ...docs.get(key), ...value });
+          });
+          batches.push(writes);
+        }
+      };
+    }
+  };
+  const formatButtons = ["**", "*", "__", "~~", "||"].map((format) => {
+    const button = new Element("button");
+    button.dataset.format = format;
+    return button;
+  });
+  const document = {
+    querySelector: getElement,
+    querySelectorAll: (selector) => selector === "[data-format]" ? formatButtons : [],
+    createElement: (tag) => new Element(tag),
+    createTextNode: (text) => ({ textContent: text }),
+    documentElement: { dataset: {} }
+  };
+  const source = readFileSync(path.join(__dirname, "..", "app.js"), "utf8")
+    .replace(/import\s*(\{[\s\S]*?\})\s*from\s*"[^"]+";/g, "const $1 = firebase;");
+  const context = vm.createContext({ firebase, document, URL, window: { confirm: () => true }, console: { error() {} } });
+  vm.runInContext(source, context);
+  return {
+    context, docs, batches, listeners, passwordCalls, document, formatButtons, element: getElement,
+    failUnreadFetch(error) { unreadFetchError = error; }
+  };
+}
+
+async function signIn(app) {
+  await app.element("#auth-form").handlers.submit({
+    preventDefault() {},
+    submitter: { value: "signin" }
+  });
+}
+
+function emitSettings(app, settings = []) {
+  const listener = app.listeners.find((item) => item.target.path === "users/alice/notificationSettings");
+  listener.next({ forEach: (callback) => settings.forEach(({ id, muted }) => callback({ id, data: () => ({ muted }) })) });
+}
+
+function emitNotifications(app, unread, notifications) {
+  const listener = app.listeners.find((item) => item.target.base?.path === "users/alice/notifications"
+    && item.target.constraints.some((constraint) => constraint.field === "read") === unread);
+  listener.next({ docs: notifications.map((item) => ({ id: item.id, data: () => item })) });
+}
+
+test("profile changes reserve the new username and reject a taken name", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.element("#open-settings").handlers.click();
+  app.element("#settings-username").value = "new_name";
+  app.element("#settings-display-name").value = "Alice";
+  app.element("#settings-custom-status").value = "Building things";
+  app.element("#settings-photo-url").value = "https://example.com/avatar.png";
+  app.element("#settings-dark-mode").checked = true;
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("usernames/alice"), false);
+  assert.equal(app.docs.get("usernames/new_name").uid, "alice");
+  assert.equal(app.docs.get("users/alice").displayName, "Alice");
+  assert.equal(app.docs.get("users/alice").customStatus, "Building things");
+  assert.match(app.element("#current-user").textContent, /Building things/);
+  assert.equal(app.document.documentElement.dataset.theme, "dark");
+
+  app.element("#settings-username").value = "bob";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#profile-status").textContent, /already taken/);
+  assert.equal(app.docs.get("users/alice").username, "new_name");
+  assert.equal(app.docs.get("usernames/bob").uid, "bob");
+});
+
+test("passcode changes reauthenticate first", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.element("#current-passcode").value = "wrong";
+  app.element("#new-passcode").value = "new-password";
+  await app.element("#password-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.passwordCalls.length, 1);
+  app.element("#current-passcode").value = "old-password";
+  await app.element("#password-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.passwordCalls[2][0], "update");
+  assert.equal(app.passwordCalls[2][1], "new-password");
+});
+
+test("formatting uses safe elements and hides spoilers in previews", () => {
+  const app = createApp();
+  const input = app.element("#message");
+  input.value = "private";
+  input.setSelectionRange(0, 7);
+  app.formatButtons[4].handlers.click();
+  assert.equal(input.value, "||private||");
+  assert.equal(input.selectionStart, 2);
+  assert.equal(input.selectionEnd, 9);
+
+  const container = new Element();
+  app.context.renderFormattedText(container, "**bold ||secret||** <img> ~~gone~~");
+  const bold = container.children.find((child) => child.tag === "strong");
+  const spoiler = bold.children.find((child) => child.tag === "button");
+  assert.equal(spoiler.children[1].hidden, true);
+  assert.equal(app.context.hideSpoilers("before ||secret|| after"), "before [spoiler] after");
+  assert.equal(container.children.some((child) => child.tag === "img"), false);
+  spoiler.handlers.click();
+  assert.equal(spoiler.children[1].hidden, false);
+
+  const overlapping = new Element();
+  app.context.renderFormattedText(overlapping, "**visible ||secret** still secret||");
+  const hidden = overlapping.children.find((child) => child.tag === "button");
+  assert.equal(hidden.children[1].hidden, true);
+  assert.equal(hidden.children[1].textContent, "secret** still secret");
+});
+
+test("image-only messages accept HTTPS links and reject unsafe links", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({
+    id: "room", type: "room", visibility: "public", name: "Room", members: ["alice"]
+  });
+  app.element("#image-url").value = "javascript:alert(1)";
+  await app.element("#message-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.batches.length, 0);
+  app.element("#image-url").value = "https:example.com";
+  await app.element("#message-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.batches.length, 0);
+  app.element("#image-url").value = "https://example.com/image.png";
+  await app.element("#message-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.batches[0][0].value.text, "[Image]");
+  assert.equal(app.batches[0][0].value.imageUrl, "https://example.com/image.png");
+});
+
+test("the last owner must promote another member before leaving", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "private", name: "Room",
+    createdBy: "alice", members: ["alice", "bob"]
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#leave-room").handlers.click();
+  assert.match(app.element("#status").textContent, /another member an owner/);
+  await app.element("#open-room-settings").handlers.click();
+  const bob = app.element("#room-members").children[1];
+  const select = bob.children.find((child) => child.tag === "select");
+  select.value = "owner";
+  await select.handlers.change();
+  assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
+  await app.element("#leave-room").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
+  assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
+});
+
+test("a removed public member requests reentry instead of joining", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "public", name: "Room", description: "Test room",
+    createdBy: "bob", members: ["bob"], removedMembers: ["alice"], joinRequests: []
+  };
+  app.docs.set("conversations/room", room);
+  app.context.testRoom = room;
+  vm.runInContext("discoveredRooms = [testRoom]; renderPublicRooms();", app.context);
+  const item = app.element("#public-room-list").children[0];
+  assert.match(item.textContent, /Test room.*1 member/);
+  const button = item.children.find((child) => child.tag === "button");
+  assert.equal(button.textContent, "Request to rejoin");
+  await button.handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
+  assert.equal(app.docs.get("conversations/room").joinRequests.includes("alice"), true);
+});
+
+test("muting rooms and DMs hides alerts and persists the setting", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, false, []);
+  emitNotifications(app, true, []);
+  await app.context.openConversation({
+    id: "room", type: "room", visibility: "public", name: "Room", members: ["alice"]
+  });
+  await app.element("#toggle-conversation-notifications").handlers.click();
+  assert.equal(app.docs.get("users/alice/notificationSettings/room").muted, true);
+  emitSettings(app, [{ id: "room", muted: true }]);
+  assert.equal(app.element("#toggle-conversation-notifications").textContent, "Unmute notifications");
+
+  const muted = { id: "a", conversationId: "room", senderName: "bob", text: "hidden", read: false };
+  emitNotifications(app, false, [muted]);
+  emitNotifications(app, true, [muted]);
+  assert.equal(app.element("#notification-count").textContent, "0");
+  assert.doesNotMatch(app.element("#status").textContent, /hidden/);
+
+  await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
+  await app.element("#toggle-conversation-notifications").handlers.click();
+  assert.equal(app.docs.get("users/alice/notificationSettings/dm").muted, true);
+  emitSettings(app, [{ id: "room", muted: true }, { id: "dm", muted: true }]);
+  await app.element("#toggle-conversation-notifications").handlers.click();
+  assert.equal(app.docs.has("users/alice/notificationSettings/dm"), false);
+  emitSettings(app);
+  assert.equal(app.element("#notification-count").textContent, "1");
+});
+
+test("statuses update for conversation users outside the profile list", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
+
+  const bob = app.listeners.find((item) => item.target === "users/bob");
+  assert.ok(bob);
+  bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Away" }) });
+  assert.match(app.element("#conversation-title").textContent, /@bob.*Away/);
+  bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Back" }) });
+  assert.match(app.element("#conversation-title").textContent, /@bob.*Back/);
+
+  app.context.closeConversation();
+  assert.equal(bob.closed, true);
+});
+
+test("mark all read includes muted and older notifications in batches", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app, [{ id: "room", muted: true }]);
+  const unread = Array.from({ length: 805 }, (_, index) => {
+    const item = {
+      id: `n${index}`, conversationId: index % 2 ? "room" : "dm",
+      senderName: "bob", text: "hello", read: false
+    };
+    app.docs.set(`users/alice/notifications/${item.id}`, item);
+    return item;
+  });
+  emitNotifications(app, false, unread.slice(0, 50));
+  emitNotifications(app, true, unread);
+  assert.equal(app.element("#notification-count").textContent, "403");
+  await app.element("#mark-all-read").handlers.click();
+  assert.deepEqual(app.batches.map((batch) => batch.length), [400, 400, 5]);
+  assert.equal(unread.every((item) => app.docs.get(`users/alice/notifications/${item.id}`).read), true);
+  assert.match(app.element("#notification-status").textContent, /805 notifications/);
+});
+
+test("mark all read reports failure if the server cannot be reached", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, true, [{ id: "n1", conversationId: "dm", read: false }]);
+  app.failUnreadFetch(new Error("Server unavailable"));
+  await app.element("#mark-all-read").handlers.click();
+  assert.equal(app.batches.length, 0);
+  assert.match(app.element("#notification-status").textContent, /may still be unread.*Server unavailable/);
+});
