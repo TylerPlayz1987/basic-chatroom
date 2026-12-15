@@ -3,7 +3,6 @@ import {
   EmailAuthProvider,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
-  deleteUser,
   getAuth,
   onAuthStateChanged,
   reauthenticateWithCredential,
@@ -122,7 +121,8 @@ let currentProfile = null;
 let activeUid = null;
 let sessionGeneration = 0;
 let conversationGeneration = 0;
-let signupInProgress = false;
+let authInProgress = false;
+let setupUser = null;
 let activeConversation = null;
 let activeMessages = [];
 let activeMessagesLoaded = false;
@@ -179,11 +179,20 @@ function readableError(error) {
   const messages = {
     "auth/email-already-in-use": "That email already has an account. Sign in or reset its passcode.",
     "auth/invalid-credential": "Email or passcode is incorrect.",
+    "auth/user-not-found": "Email or passcode is incorrect. Check your details or reset your passcode.",
     "auth/invalid-email": "Enter a valid email address.",
     "auth/wrong-password": "The current passcode is incorrect.",
     "auth/requires-recent-login": "Please sign in again before changing your passcode.",
     "auth/too-many-requests": "Too many attempts. Wait a while and try again.",
     "auth/weak-password": "Choose a longer passcode.",
+    "auth/password-does-not-meet-requirements": "This passcode does not meet the Firebase password policy.",
+    "auth/operation-not-allowed": "Email/password accounts are not enabled in Firebase Authentication.",
+    "auth/admin-restricted-operation": "Account creation is restricted in Firebase Authentication.",
+    "auth/network-request-failed": "Could not reach Firebase Authentication. Check your connection and try again.",
+    "auth/configuration-not-found": "Firebase Authentication is not configured for this project.",
+    "auth/invalid-api-key": "The Firebase API key is invalid. Check the app configuration.",
+    "auth/app-not-authorized": "This app is not authorized to use Firebase Authentication. Check the API key restrictions.",
+    "auth/web-storage-unsupported": "Browser storage is blocked. Allow site data or open the hosted site directly.",
     "permission-denied": "You do not have permission to do that. Check that the Firestore rules are deployed.",
     "unavailable": "Could not reach Firebase. Check your connection and try again."
   };
@@ -374,6 +383,18 @@ function resetSessionView() {
   activeUid = null;
   currentUser = null;
   currentProfile = null;
+  setupUser = null;
+  emailInput.hidden = false;
+  emailInput.disabled = false;
+  passcodeInput.hidden = false;
+  passcodeInput.disabled = false;
+  usernameInput.hidden = false;
+  document.querySelector("#auth-actions").hidden = false;
+  document.querySelector("#profile-setup-actions").hidden = true;
+  document.querySelector("#create-account").type = "submit";
+  document.querySelector("#sign-in").type = "submit";
+  document.querySelector("#finish-profile-setup").type = "button";
+  document.querySelector("#reset-passcode").hidden = false;
   document.documentElement.dataset.theme = "light";
   if (settingsDialog.open) settingsDialog.close();
   if (roomSettingsDialog.open) roomSettingsDialog.close();
@@ -436,12 +457,14 @@ async function activateUser(user) {
 
   try {
     const profileSnapshot = await getDoc(doc(db, "users", user.uid));
-    if (generation !== sessionGeneration) return;
+    if (generation !== sessionGeneration || (authInProgress && auth.currentUser?.uid !== user.uid)) return;
     if (!profileSnapshot.exists()) {
-      throw new Error("This account has no chat profile. Sign out and create the account again.");
+      showProfileSetup(user);
+      return;
     }
 
     applyProfile(profileSnapshot.data());
+    setAuthStatus("");
     authPanel.hidden = true;
     chatApp.hidden = false;
     setStatus("Loading chat…");
@@ -452,7 +475,7 @@ async function activateUser(user) {
     syncExtraProfiles();
     setStatus("Connected");
   } catch (error) {
-    if (generation !== sessionGeneration) return;
+    if (generation !== sessionGeneration || (authInProgress && auth.currentUser?.uid !== user.uid)) return;
     console.error("Could not initialize the chat session:", error);
     setAuthStatus(readableError(error));
     await signOut(auth);
@@ -1201,82 +1224,110 @@ function renderRoomSettings() {
   }
 }
 
+function showProfileSetup(user) {
+  setupUser = user;
+  activeUid = null;
+  currentUser = null;
+  emailInput.hidden = true;
+  emailInput.disabled = true;
+  passcodeInput.value = "";
+  passcodeInput.hidden = true;
+  passcodeInput.disabled = true;
+  usernameInput.hidden = false;
+  document.querySelector("#auth-actions").hidden = true;
+  document.querySelector("#profile-setup-actions").hidden = false;
+  document.querySelector("#create-account").type = "button";
+  document.querySelector("#sign-in").type = "button";
+  document.querySelector("#finish-profile-setup").type = "submit";
+  document.querySelector("#reset-passcode").hidden = true;
+  setAuthStatus("Your account needs a chat profile. Choose a username and select Finish account setup.");
+}
+
+async function finishProfileSetup(user, username) {
+  if (auth.currentUser?.uid !== user.uid) throw new Error("Your session changed. Please sign in again.");
+  await runTransaction(db, async (transaction) => {
+    const userRef = doc(db, "users", user.uid);
+    const profileSnapshot = await transaction.get(userRef);
+    if (profileSnapshot.exists()) return;
+    const usernameRef = doc(db, "usernames", username);
+    const usernameSnapshot = await transaction.get(usernameRef);
+    if (usernameSnapshot.exists()) throw new Error("That username is already taken. Choose another one.");
+    transaction.set(usernameRef, { uid: user.uid });
+    transaction.set(userRef, { username, createdAt: serverTimestamp() });
+  });
+  if (auth.currentUser?.uid !== user.uid) throw new Error("Your session changed. Please sign in again.");
+  setupUser = null;
+  await activateUser(user);
+}
+
+function setAuthBusy(busy) {
+  authInProgress = busy;
+  for (const id of ["#create-account", "#sign-in", "#finish-profile-setup", "#cancel-profile-setup", "#reset-passcode"]) {
+    document.querySelector(id).disabled = busy;
+  }
+}
+
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (authInProgress) return;
   const action = event.submitter?.value;
+  if (!["create", "signin", "finish"].includes(action)) return;
   const email = emailInput.value.trim();
   const passcode = passcodeInput.value;
+  const username = normalizeUsername(usernameInput.value);
   setAuthStatus("");
-
-  if (action === "create") {
-    const username = normalizeUsername(usernameInput.value);
-    if (!validUsername(username)) {
-      setAuthStatus("Username must be 3–20 lowercase letters, numbers, or underscores.");
-      return;
-    }
-    if (passcode.length < 10) {
-      setAuthStatus("Choose a passcode with at least 10 characters.");
-      return;
-    }
-
-    signupInProgress = true;
-    let credential;
-    try {
-      credential = await createUserWithEmailAndPassword(auth, email, passcode);
-    } catch (error) {
-      signupInProgress = false;
-      setAuthStatus(readableError(error));
-      return;
-    }
-
-    try {
-      await runTransaction(db, async (transaction) => {
-        const usernameRef = doc(db, "usernames", username);
-        const usernameSnapshot = await transaction.get(usernameRef);
-        if (usernameSnapshot.exists()) {
-          throw new Error("That username is already taken. Choose another one.");
-        }
-        transaction.set(usernameRef, { uid: credential.user.uid });
-        transaction.set(doc(db, "users", credential.user.uid), {
-          username,
-          createdAt: serverTimestamp()
-        });
-      });
-    } catch (error) {
-      try {
-        await deleteUser(credential.user);
-      } catch (cleanupError) {
-        console.error("Could not remove incomplete account:", cleanupError);
-        setAuthStatus(`Account setup failed and needs cleanup. ${readableError(error)}`);
-        signupInProgress = false;
-        return;
-      }
-      signupInProgress = false;
-      setAuthStatus(readableError(error));
-      return;
-    }
-
-    signupInProgress = false;
-    await activateUser(credential.user);
+  if ((action === "create" || action === "finish") && !validUsername(username)) {
+    setAuthStatus("Username must be 3–20 lowercase letters, numbers, or underscores.");
+    return;
+  }
+  if (action === "create" && passcode.length < 10) {
+    setAuthStatus("Choose a passcode with at least 10 characters.");
+    return;
+  }
+  if (action === "finish" && !setupUser) {
+    setAuthStatus("Your session changed. Please sign in again.");
     return;
   }
 
-  if (action === "signin") {
-    try {
+  setAuthBusy(true);
+  setAuthStatus(action === "signin" ? "Signing in…" : "Setting up your account…");
+  try {
+    if (action === "create") {
+      const credential = await createUserWithEmailAndPassword(auth, email, passcode);
+      showProfileSetup(credential.user);
+      await finishProfileSetup(credential.user, username);
+    } else if (action === "finish") {
+      await finishProfileSetup(setupUser, username);
+    } else {
       const credential = await signInWithEmailAndPassword(auth, email, passcode);
       await activateUser(credential.user);
-    } catch (error) {
-      console.error("Could not sign in:", error);
-      setAuthStatus(readableError(error));
+    }
+  } catch (error) {
+    console.error("Could not complete authentication or account setup:", error);
+    setAuthStatus(`${setupUser ? "Account setup could not finish. " : ""}${readableError(error)}`);
+  } finally {
+    setAuthBusy(false);
+    if (auth.currentUser?.uid !== (setupUser?.uid ?? activeUid)) {
+      if (auth.currentUser) await activateUser(auth.currentUser);
+      else if (setupUser || activeUid) resetSessionView();
     }
   }
 });
 
-authForm.querySelector('[value="create"]').addEventListener("click", () => {
-  usernameInput.hidden = false;
-});
-authForm.querySelector('[value="signin"]').addEventListener("click", () => {
-  usernameInput.hidden = true;
+document.querySelector("#cancel-profile-setup").addEventListener("click", async () => {
+  if (authInProgress) return;
+  setAuthBusy(true);
+  try {
+    await signOut(auth);
+    resetSessionView();
+    setAuthStatus("");
+  } catch (error) {
+    console.error("Could not sign out:", error);
+    setAuthStatus(`Could not sign out. ${readableError(error)}`);
+  } finally {
+    setAuthBusy(false);
+    if (auth.currentUser && auth.currentUser.uid !== setupUser?.uid) await activateUser(auth.currentUser);
+  }
 });
 
 document.querySelector("#reset-passcode").addEventListener("click", async () => {
@@ -2061,7 +2112,7 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
 });
 
 onAuthStateChanged(auth, async (user) => {
-  if (signupInProgress) return;
+  if (authInProgress) return;
   if (!user) {
     resetSessionView();
     return;

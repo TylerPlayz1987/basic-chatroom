@@ -34,19 +34,24 @@ function createApp(initialProfile, overrides = {}) {
   }
 
   const user = { uid: "user-1" };
+  const auth = { currentUser: null };
+  let authListener;
   const firebase = {
     initializeApp: () => ({}),
-    getAuth: () => ({}),
+    getAuth: () => auth,
     getFirestore: () => ({}),
-    onAuthStateChanged: () => {},
+    onAuthStateChanged: (instance, listener) => { authListener = listener; },
     signInWithEmailAndPassword: async (auth, email, password) => {
       calls.push(["signin", email, password]);
+      auth.currentUser = user;
       return { user };
     },
     createUserWithEmailAndPassword: async (auth, email, password) => {
       calls.push(["create", email, password]);
+      auth.currentUser = user;
       return { user };
     },
+    signOut: async (auth) => { auth.currentUser = null; },
     doc: (db, ...segments) => segments.join("/"),
     getDoc: async (ref) => ({
       exists: () => documents.has(ref),
@@ -92,7 +97,7 @@ function createApp(initialProfile, overrides = {}) {
     console: { error() {} }
   });
   vm.runInContext(source, context);
-  return { element, documents, calls, firebase, run: (code) => vm.runInContext(code, context) };
+  return { element, documents, calls, firebase, auth, user, authListener, run: (code) => vm.runInContext(code, context) };
 }
 
 for (const action of ["signin", "create"]) {
@@ -131,6 +136,133 @@ test("short passcodes are accepted for sign-in but not account creation", async 
   const html = readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
   const input = html.match(/<input id="passcode"[^>]*>/)[0];
   assert.doesNotMatch(input, /minlength|maxlength/);
+});
+
+test("sign-in does not claim an email has no account when Firebase returns user-not-found", async () => {
+  const app = createApp(null, {
+    signInWithEmailAndPassword: async () => {
+      throw Object.assign(new Error("Firebase: Error (auth/user-not-found)."), { code: "auth/user-not-found" });
+    }
+  });
+  app.element("#email").value = "member@example.com";
+  app.element("#passcode").value = "long-passcode";
+  await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "signin" } });
+  assert.match(app.element("#auth-status").textContent, /email or passcode is incorrect/i);
+  assert.doesNotMatch(app.element("#auth-status").textContent, /user-not-found|no account/i);
+});
+
+test("a taken username can be corrected without creating another authentication account", async () => {
+  const app = createApp();
+  app.documents.set("usernames/taken", { uid: "other" });
+  app.element("#email").value = "member@example.com";
+  app.element("#username").value = "taken";
+  app.element("#passcode").value = "long-passcode";
+  const submit = (value) => app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value } });
+  await submit("create");
+  assert.equal(app.auth.currentUser, app.user);
+  assert.equal(app.element("#profile-setup-actions").hidden, false);
+  assert.match(app.element("#auth-status").textContent, /username is already taken/i);
+  assert.equal(app.documents.has("users/user-1"), false);
+  app.element("#username").value = "available";
+  await submit("finish");
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.documents.get("users/user-1").username, "available");
+  assert.equal(app.documents.get("usernames/available").uid, "user-1");
+  assert.equal(app.element("#chat-app").hidden, false);
+});
+
+test("an account without a profile can finish setup after signing in or restoring a session", async () => {
+  for (const restored of [false, true]) {
+    const app = createApp();
+    app.element("#email").value = "member@example.com";
+    app.element("#passcode").value = "long-passcode";
+    if (restored) {
+      app.auth.currentUser = app.user;
+      await app.authListener(app.user);
+    } else {
+      await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "signin" } });
+    }
+    assert.equal(app.element("#profile-setup-actions").hidden, false);
+    assert.equal(app.element("#passcode").disabled, true);
+    app.element("#username").value = "member";
+    await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "finish" } });
+    assert.equal(app.documents.get("users/user-1").username, "member");
+    assert.equal(app.element("#chat-app").hidden, false);
+  }
+});
+
+test("a failed profile transaction can be retried without another signup", async () => {
+  let attempts = 0;
+  let app;
+  app = createApp(null, {
+    runTransaction: async (db, callback) => {
+      if (++attempts === 1) throw Object.assign(new Error("network down"), { code: "unavailable" });
+      return callback({
+        get: async (ref) => ({ exists: () => app.documents.has(ref) }),
+        set: (ref, data) => app.documents.set(ref, data)
+      });
+    }
+  });
+  app.element("#email").value = "member@example.com";
+  app.element("#passcode").value = "long-passcode";
+  app.element("#username").value = "member";
+  const submit = (value) => app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value } });
+  await submit("create");
+  assert.match(app.element("#auth-status").textContent, /Could not reach Firebase/);
+  assert.equal(app.auth.currentUser, app.user);
+  await submit("finish");
+  assert.equal(app.calls.length, 1);
+  assert.equal(app.documents.get("users/user-1").username, "member");
+  assert.equal(app.element("#chat-app").hidden, false);
+});
+
+test("setup retry preserves a profile already created in another tab", async () => {
+  const app = createApp();
+  app.auth.currentUser = app.user;
+  await app.authListener(app.user);
+  app.documents.set("users/user-1", { username: "original" });
+  app.documents.set("usernames/original", { uid: "user-1" });
+  app.element("#username").value = "different";
+  await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "finish" } });
+  assert.equal(app.documents.get("users/user-1").username, "original");
+  assert.equal(app.documents.has("usernames/different"), false);
+  assert.equal(app.element("#chat-app").hidden, false);
+});
+
+test("unfinished setup can be cancelled to use another account", async () => {
+  const app = createApp();
+  app.auth.currentUser = app.user;
+  await app.authListener(app.user);
+  await app.element("#cancel-profile-setup").handlers.click();
+  assert.equal(app.auth.currentUser, null);
+  assert.equal(app.element("#auth-actions").hidden, false);
+  assert.equal(app.element("#profile-setup-actions").hidden, true);
+  assert.equal(app.element("#email").disabled, false);
+  assert.equal(app.element("#passcode").disabled, false);
+});
+
+test("account submission is guarded while signup is in progress", async () => {
+  let resolveCreate;
+  let attempts = 0;
+  const app = createApp(null, {
+    createUserWithEmailAndPassword: (auth) => {
+      attempts++;
+      return new Promise((resolve) => {
+        resolveCreate = () => { auth.currentUser = { uid: "user-1" }; resolve({ user: auth.currentUser }); };
+      });
+    }
+  });
+  app.element("#username").value = "member";
+  app.element("#passcode").value = "long-passcode";
+  const submit = () => app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "create" } });
+  const first = submit();
+  await submit();
+  assert.equal(attempts, 1);
+  assert.equal(app.element("#create-account").disabled, true);
+  resolveCreate();
+  await first;
+  assert.equal(app.element("#create-account").disabled, false);
+  assert.equal(app.element("#chat-app").hidden, false);
 });
 
 test("stale activation cannot restore state or sign out a replacement session", async () => {
