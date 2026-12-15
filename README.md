@@ -59,6 +59,36 @@ Use two test accounts in separate browsers or an incognito window.
 - [ ] Confirm one account's mute settings do not change the other account's.
 - [ ] Confirm room discovery, joining, room settings, and sending messages still
       work. A removed public-room member should still need approval to rejoin.
+- [ ] Leave a room as a member or admin and confirm it disappears from the room
+      list. Confirm the last owner must promote another member before leaving.
+
+## Test locally without deploying
+
+The Firebase Emulator Suite runs a separate, temporary copy of Authentication,
+Firestore, and Hosting on your computer. It does not use your live accounts or
+data, and changes you make in it do not affect the deployed site.
+
+1. Install Node.js, Java, and the Firebase CLI (`npm install -g firebase-tools`).
+2. From this folder, run:
+
+   ```sh
+   firebase emulators:start --only auth,firestore,hosting --project demo-basic-chatroom
+   ```
+
+3. Open **http://127.0.0.1:5000/?emulator=1** in your browser. Use this exact
+   URL: the `emulator=1` parameter connects the app to the local emulators.
+   Without it, the app connects to the configured live Firebase project.
+4. Create test accounts and try the features. Use another browser or a private
+   window for a second account. Test accounts and data are cleared when the
+   emulators stop. Press Ctrl+C in the terminal to stop them.
+
+The emulator URL must run on `localhost` or `127.0.0.1`. If you are using a
+remote development environment, forward ports 5000, 8080, and 9099 to your
+computer and open the URL above locally. The Firebase SDK is loaded from
+Google's CDN, so the browser still needs an internet connection.
+
+After testing, deploy the site and rules as described above when you are ready
+to make changes live. Emulator tests do not publish anything.
 
 ## Set up Firebase
 

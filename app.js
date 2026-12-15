@@ -1,6 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   EmailAuthProvider,
+  connectAuthEmulator,
   createUserWithEmailAndPassword,
   deleteUser,
   getAuth,
@@ -14,6 +15,7 @@ import {
 import {
   addDoc,
   collection,
+  connectFirestoreEmulator,
   deleteDoc,
   doc,
   arrayUnion,
@@ -40,9 +42,17 @@ const firebaseConfig = {
   appId: "1:861793890487:web:140eaa434b2be76a7cdd32"
 };
 
-const app = initializeApp(firebaseConfig);
+const useEmulators = new URLSearchParams(window.location.search).get("emulator") === "1";
+if (useEmulators && !["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+  throw new Error("Emulator mode is only available on localhost or 127.0.0.1.");
+}
+const app = initializeApp(useEmulators ? { ...firebaseConfig, projectId: "demo-basic-chatroom" } : firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+if (useEmulators) {
+  connectAuthEmulator(auth, `http://${window.location.hostname}:9099`, { disableWarnings: true });
+  connectFirestoreEmulator(db, window.location.hostname, 8080);
+}
 
 const authPanel = document.querySelector("#auth-panel");
 const authForm = document.querySelector("#auth-form");
@@ -90,6 +100,8 @@ const roomSettingsStatus = document.querySelector("#room-settings-status");
 const roomDetailsForm = document.querySelector("#room-details-form");
 const roomAddForm = document.querySelector("#room-add-form");
 const roomPermissionsForm = document.querySelector("#room-permissions-form");
+const leaveRoomDialog = document.querySelector("#leave-room-dialog");
+const confirmLeaveRoomButton = document.querySelector("#confirm-leave-room");
 
 let currentUser = null;
 let currentProfile = null;
@@ -116,6 +128,8 @@ let notificationSettingsLoaded = false;
 let unreadNotificationsLoaded = false;
 let markingAllRead = false;
 let updatingMute = false;
+let leavingRoom = false;
+let pendingLeaveRoomId = null;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
 const profileCache = new Map();
@@ -289,6 +303,7 @@ function closeConversation(message) {
   document.querySelector("#empty-state").hidden = false;
   document.querySelector("#conversation-view").hidden = true;
   if (roomSettingsDialog.open) roomSettingsDialog.close();
+  if (leaveRoomDialog.open) leaveRoomDialog.close();
   syncExtraProfiles();
   updateConversationView();
   renderConversations();
@@ -328,6 +343,7 @@ function resetSessionView() {
   if (settingsDialog.open) settingsDialog.close();
   if (roomSettingsDialog.open) roomSettingsDialog.close();
   if (discoverDialog.open) discoverDialog.close();
+  if (leaveRoomDialog.open) leaveRoomDialog.close();
   passwordForm.reset();
   imageUrlInput.value = "";
   activeConversation = null;
@@ -1479,14 +1495,31 @@ roomPermissionsForm.addEventListener("submit", async (event) => {
   }
 });
 
-document.querySelector("#leave-room").addEventListener("click", async () => {
+document.querySelector("#leave-room").addEventListener("click", () => {
   const room = activeConversation;
-  if (!room || room.type !== "room") return;
+  if (!room || room.type !== "room" || leavingRoom) return;
   if (roomOwners(room).includes(currentUser.uid) && roomOwners(room).length === 1) {
     setStatus("Make another member an owner before you leave this room.");
     return;
   }
-  if (!window.confirm(`Leave ${room.name}?`)) return;
+  pendingLeaveRoomId = room.id;
+  document.querySelector("#leave-room-prompt").textContent = `Leave ${room.name}?`;
+  leaveRoomDialog.showModal();
+});
+
+document.querySelector("#cancel-leave-room").addEventListener("click", () => {
+  pendingLeaveRoomId = null;
+  leaveRoomDialog.close();
+});
+confirmLeaveRoomButton.addEventListener("click", async () => {
+  const room = activeConversation;
+  const roomId = pendingLeaveRoomId;
+  pendingLeaveRoomId = null;
+  leaveRoomDialog.close();
+  if (!room || room.type !== "room" || room.id !== roomId || leavingRoom) return;
+  leavingRoom = true;
+  document.querySelector("#leave-room").disabled = true;
+  setStatus("Leaving room…");
   try {
     await changeRoom(room.id, (latest) => {
       if (!latest.members.includes(currentUser.uid)) throw new Error("You are no longer a member.");
@@ -1504,6 +1537,9 @@ document.querySelector("#leave-room").addEventListener("click", async () => {
   } catch (error) {
     console.error("Could not leave room:", error);
     setStatus(`Could not leave room. ${readableError(error)}`);
+  } finally {
+    leavingRoom = false;
+    document.querySelector("#leave-room").disabled = false;
   }
 });
 

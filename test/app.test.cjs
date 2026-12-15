@@ -41,7 +41,7 @@ function getElement(selector) {
   return elements.get(selector);
 }
 
-function createApp() {
+function createApp(location = { hostname: "localhost", search: "" }) {
   elements = new Map();
   const docs = new Map([
     ["users/alice", { username: "alice", createdAt: "timestamp" }],
@@ -54,14 +54,20 @@ function createApp() {
   const batches = [];
   const passwordCalls = [];
   const listeners = [];
+  const emulatorCalls = [];
   let unreadFetchError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
   const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
   const firebase = {
-    initializeApp: () => ({}),
+    initializeApp: (config) => {
+      emulatorCalls.push(["project", config.projectId]);
+      return {};
+    },
     getAuth: () => auth,
     getFirestore: () => ({}),
+    connectAuthEmulator: (instance, url) => emulatorCalls.push(["auth", url]),
+    connectFirestoreEmulator: (instance, host, port) => emulatorCalls.push(["firestore", host, port]),
     onAuthStateChanged: () => {},
     signInWithEmailAndPassword: async () => {
       auth.currentUser = user;
@@ -138,14 +144,27 @@ function createApp() {
   };
   const source = readFileSync(path.join(__dirname, "..", "app.js"), "utf8")
     .replace(/import\s*(\{[\s\S]*?\})\s*from\s*"[^"]+";/g, "const $1 = firebase;");
-  const context = vm.createContext({ firebase, document, URL, window: { confirm: () => true }, console: { error() {} } });
+  const context = vm.createContext({
+    firebase, document, URL, URLSearchParams,
+    window: { location, confirm: () => true }, console: { error() {} }
+  });
   vm.runInContext(source, context);
   return {
-    context, docs, batches, listeners, passwordCalls, document, formatButtons, auth, element: getElement,
+    context, docs, batches, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; }
   };
 }
+
+test("emulator mode uses the demo project and rejects non-local hosts", () => {
+  const app = createApp({ hostname: "127.0.0.1", search: "?emulator=1" });
+  assert.deepEqual(app.emulatorCalls, [
+    ["project", "demo-basic-chatroom"],
+    ["auth", "http://127.0.0.1:9099"],
+    ["firestore", "127.0.0.1", 8080]
+  ]);
+  assert.throws(() => createApp({ hostname: "example.com", search: "?emulator=1" }), /only available on localhost/);
+});
 
 async function signIn(app) {
   await app.element("#auth-form").handlers.submit({
@@ -286,8 +305,30 @@ test("the last owner must promote another member before leaving", async () => {
   await select.handlers.change();
   assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
   await app.element("#leave-room").handlers.click();
+  await app.element("#confirm-leave-room").handlers.click();
   assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
   assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
+});
+
+test("leaving a room uses an in-page confirmation and removes the member's admin role", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "private", name: "Room",
+    createdBy: "bob", members: ["alice", "bob"], admins: ["alice"]
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#leave-room").handlers.click();
+  assert.equal(app.element("#leave-room-dialog").open, true);
+  app.element("#cancel-leave-room").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), true);
+  await app.element("#leave-room").handlers.click();
+  await app.element("#confirm-leave-room").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
+  assert.equal(app.docs.get("conversations/room").admins.includes("alice"), false);
+  assert.equal(app.element("#conversation-view").hidden, true);
+  assert.match(app.element("#status").textContent, /left the room/);
 });
 
 test("a removed public member requests reentry instead of joining", async () => {

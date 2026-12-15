@@ -184,6 +184,12 @@ test("room roles, membership and rejoin requests are enforced", { skip: !host },
     members: ["admin1", "guest1", "member1"], owners: ["admin1"]
   }, { mask: true })]);
   assert.equal(result.status, 200, result.body);
+  result = await commit(bob, [update(room, { admins: ["guest1"] }, { mask: true })]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(dave, [update(room, {
+    members: ["admin1", "member1"], admins: []
+  }, { mask: true })]);
+  assert.equal(result.status, 200, result.body);
 });
 
 test("existing rooms treat their creator as owner without migration", { skip: !host }, async () => {
