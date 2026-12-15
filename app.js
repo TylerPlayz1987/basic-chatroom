@@ -128,6 +128,7 @@ let activeMessages = [];
 let activeMessagesLoaded = false;
 let unreadAtOpen = new Set();
 let awaitingInitialUnread = false;
+let retryConversationReads = false;
 let replyToMessageId = null;
 let messageUnsubscribe = null;
 let notificationUnsubscribe = null;
@@ -151,6 +152,7 @@ let pendingMemberRemoval = null;
 let removingMember = false;
 let settingsLoadGeneration = 0;
 let settingsDirectoryLoaded = false;
+let settingsDirectoryInitial = null;
 let dmSearchGeneration = 0;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
@@ -398,6 +400,7 @@ function resetSessionView() {
   updatingMute = false;
   mutedConversations.clear();
   pendingConversationReads.clear();
+  retryConversationReads = false;
   notificationStatus.textContent = "";
   firstNotificationSnapshot = true;
   profileCache.clear();
@@ -752,10 +755,9 @@ async function openConversation(conversation) {
     activeConversation = conversation;
     activeMessages = [];
     activeMessagesLoaded = false;
-    unreadAtOpen = new Set(unreadNotificationItems
-      .filter((item) => item.conversationId === conversation.id)
-      .map((item) => item.id));
-    awaitingInitialUnread = !unreadNotificationsLoaded;
+    unreadAtOpen = new Set();
+    awaitingInitialUnread = true;
+    if (unreadNotificationUnsubscribe) subscribeToUnreadNotifications();
     replyToMessageId = null;
     setFormatPickerOpen(false);
     document.querySelector("#empty-state").hidden = true;
@@ -771,11 +773,11 @@ async function openConversation(conversation) {
       orderBy("createdAt", "desc"),
       limit(100)
     );
-    messageUnsubscribe = onSnapshot(recentMessages, (snapshot) => {
+    messageUnsubscribe = onSnapshot(recentMessages, { includeMetadataChanges: true }, (snapshot) => {
       if (generation !== sessionGeneration || opening !== conversationGeneration
         || activeConversation?.id !== conversation.id) return;
       activeMessages = snapshot.docs.reverse().map((item) => ({ id: item.id, ...item.data() }));
-      activeMessagesLoaded = true;
+      activeMessagesLoaded = !snapshot.metadata.fromCache;
       syncExtraProfiles();
       loadMissingProfiles(activeMessages.map((message) => message.senderId));
       renderMessages();
@@ -853,9 +855,18 @@ function subscribeToNotifications() {
     console.error("Could not load notifications:", error);
     setStatus(`Could not load notifications. ${readableError(error)}`);
   });
-  unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)), (snapshot) => {
+  subscribeToUnreadNotifications();
+}
+
+function subscribeToUnreadNotifications() {
+  unreadNotificationUnsubscribe?.();
+  const notifications = collection(db, "users", currentUser.uid, "notifications");
+  unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)),
+    { includeMetadataChanges: true }, (snapshot) => {
     unreadNotificationItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-    if (awaitingInitialUnread && activeConversation) {
+    if (snapshot.metadata.fromCache && activeConversation) {
+      awaitingInitialUnread = true;
+    } else if (awaitingInitialUnread && activeConversation) {
       unreadNotificationItems.filter((item) => item.conversationId === activeConversation.id)
         .forEach((item) => unreadAtOpen.add(item.id));
       awaitingInitialUnread = false;
@@ -867,6 +878,7 @@ function subscribeToNotifications() {
   }, (error) => {
     console.error("Could not load unread notifications:", error);
     unreadNotificationsLoaded = false;
+    awaitingInitialUnread = true;
     renderConversations();
     notificationCount.textContent = "?";
     markAllReadButton.disabled = true;
@@ -875,9 +887,11 @@ function subscribeToNotifications() {
 }
 
 async function markOpenConversationRead() {
-  if (!currentUser || !activeConversation || !activeMessagesLoaded || !unreadNotificationsLoaded) return;
+  if (document.hidden || !currentUser || !activeConversation || !activeMessagesLoaded
+    || !unreadNotificationsLoaded || awaitingInitialUnread) return;
   const uid = currentUser.uid;
   const generation = sessionGeneration;
+  const opening = conversationGeneration;
   const visibleMessageIds = new Set(activeMessages.map((message) => message.id));
   const unread = unreadNotificationItems.filter((item) => (
     item.conversationId === activeConversation.id
@@ -888,7 +902,8 @@ async function markOpenConversationRead() {
   unread.forEach((item) => pendingConversationReads.add(item.id));
   try {
     for (let offset = 0; offset < unread.length; offset += 400) {
-      if (generation !== sessionGeneration || currentUser?.uid !== uid) return;
+      if (document.hidden || generation !== sessionGeneration || opening !== conversationGeneration
+        || currentUser?.uid !== uid) return;
       const batch = writeBatch(db);
       unread.slice(offset, offset + 400).forEach((item) => {
         batch.update(doc(db, "users", uid, "notifications", item.id), { read: true });
@@ -903,9 +918,20 @@ async function markOpenConversationRead() {
   } finally {
     if (generation === sessionGeneration) {
       unread.forEach((item) => pendingConversationReads.delete(item.id));
+      if (retryConversationReads) {
+        retryConversationReads = false;
+        markOpenConversationRead();
+      }
     }
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    if (pendingConversationReads.size) retryConversationReads = true;
+    markOpenConversationRead();
+  }
+});
 
 function renderNotifications() {
   const unreadCount = unreadNotificationItems.filter((item) => !mutedConversations.has(item.conversationId)).length;
@@ -1309,6 +1335,7 @@ document.querySelector("#open-settings").addEventListener("click", async () => {
   try {
     const directory = await getDocFromServer(doc(db, "userDirectory", uid));
     if (generation !== sessionGeneration || load !== settingsLoadGeneration || !settingsDialog.open) return;
+    settingsDirectoryInitial = directory.exists() ? directory.data() : null;
     settingsSearchable.checked = directory.exists();
     settingsSearchable.disabled = false;
     settingsFirstName.value = directory.exists() ? directory.data().firstName : "";
@@ -1345,6 +1372,8 @@ profileForm.addEventListener("submit", async (event) => {
   const searchable = settingsSearchable.checked;
   const firstName = settingsFirstName.value.trim();
   const lastName = settingsLastName.value.trim();
+  const directoryInitial = settingsDirectoryInitial;
+  const settingsLoad = settingsLoadGeneration;
   if (!validUsername(username)) {
     profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
     return;
@@ -1371,6 +1400,12 @@ profileForm.addEventListener("submit", async (event) => {
       if (!userSnapshot.exists()) throw new Error("Your chat profile was not found.");
       const previousProfile = userSnapshot.data();
       const directorySnapshot = await transaction.get(directoryRef);
+      const directoryData = directorySnapshot.exists() ? directorySnapshot.data() : null;
+      if (Boolean(directoryData) !== Boolean(directoryInitial)
+        || (directoryData && ["username", "firstName", "lastName", "firstNameLower", "lastNameLower"]
+          .some((field) => directoryData[field] !== directoryInitial[field]))) {
+        throw new Error("Search settings changed elsewhere. Close settings and reload before saving.");
+      }
       let newNameRef;
       if (username !== previousProfile.username) {
         newNameRef = doc(db, "usernames", username);
@@ -1397,6 +1432,12 @@ profileForm.addEventListener("submit", async (event) => {
       return { ...previousProfile, ...changes };
     });
     if (generation === sessionGeneration && currentUser?.uid === uid) {
+      if (settingsLoad === settingsLoadGeneration) {
+        settingsDirectoryInitial = searchable ? {
+          username, firstName, lastName,
+          firstNameLower: firstName.toLowerCase(), lastNameLower: lastName.toLowerCase()
+        } : null;
+      }
       applyProfile(updatedProfile);
       renderConversations();
       if (activeConversation) renderMessages({ preserveScroll: true });

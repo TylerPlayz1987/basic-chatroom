@@ -128,8 +128,15 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     startAt: (value) => ({ start: value }),
     endAt: (value) => ({ end: value }),
     where: (field, operator, value) => ({ field, operator, value }),
-    onSnapshot: (target, next, error) => {
-      const listener = { target, next, error };
+    onSnapshot: (target, options, next, error) => {
+      if (typeof options === "function") {
+        error = next;
+        next = options;
+        options = {};
+      }
+      const listener = { target, options, next: (value) => next({
+        ...value, metadata: value.metadata ?? { fromCache: false }
+      }), error };
       listeners.push(listener);
       return () => { listener.closed = true; };
     },
@@ -218,10 +225,10 @@ function emitSettings(app, settings = []) {
   listener.next({ forEach: (callback) => settings.forEach(({ id, muted }) => callback({ id, data: () => ({ muted }) })) });
 }
 
-function emitNotifications(app, unread, notifications) {
-  const listener = app.listeners.find((item) => item.target.base?.path === "users/alice/notifications"
+function emitNotifications(app, unread, notifications, fromCache = false) {
+  const listener = app.listeners.findLast((item) => !item.closed && item.target.base?.path === "users/alice/notifications"
     && item.target.constraints.some((constraint) => constraint.field === "read") === unread);
-  listener.next({ docs: notifications.map((item) => ({ id: item.id, data: () => item })) });
+  listener.next({ docs: notifications.map((item) => ({ id: item.id, data: () => item })), metadata: { fromCache } });
 }
 
 test("profile changes reserve the new username and reject a taken name", async () => {
@@ -289,6 +296,29 @@ test("profile settings cannot overwrite directory preferences when loading fails
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
   assert.equal(app.docs.has("userDirectory/alice"), true);
   assert.match(app.element("#profile-status").textContent, /not loaded/);
+});
+
+test("stale profile settings cannot overwrite directory changes", async () => {
+  const app = createApp();
+  await signIn(app);
+  const directory = {
+    username: "alice", firstName: "Alice", lastName: "Smith",
+    firstNameLower: "alice", lastNameLower: "smith"
+  };
+  app.docs.set("userDirectory/alice", directory);
+  await app.element("#open-settings").handlers.click();
+  app.docs.delete("userDirectory/alice");
+  app.element("#settings-custom-status").value = "Away";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+  assert.equal(app.docs.get("users/alice").customStatus, undefined);
+  assert.match(app.element("#profile-status").textContent, /changed elsewhere/);
+
+  await app.element("#open-settings").handlers.click();
+  app.docs.set("userDirectory/alice", directory);
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), true);
+  assert.match(app.element("#profile-status").textContent, /changed elsewhere/);
 });
 
 test("people search finds opted-in name and username prefixes while exact usernames still work", async () => {
@@ -644,6 +674,7 @@ test("unread rooms and muted DMs are styled and opening them marks notifications
   assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
   const roomMessages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
   roomMessages.next({ docs: [] });
+  emitNotifications(app, true, notifications);
   await new Promise(setImmediate);
   assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
   assert.equal(app.docs.get("users/alice/notifications/n2").read, false);
@@ -654,6 +685,7 @@ test("unread rooms and muted DMs are styled and opening them marks notifications
   await app.context.openConversation(dm);
   const dmMessages = app.listeners.find((item) => item.target.base?.path === "conversations/dm/messages");
   dmMessages.next({ docs: [] });
+  emitNotifications(app, true, [notifications[1]]);
   await new Promise(setImmediate);
   assert.equal(app.docs.get("users/alice/notifications/n2").read, true);
   emitNotifications(app, true, []);
@@ -669,6 +701,7 @@ test("new notifications in an open conversation are read only after their messag
   await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
   const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
   messages.next({ docs: [] });
+  emitNotifications(app, true, []);
   const notification = { id: "n1", conversationId: "room", messageId: "m1", read: false };
   app.docs.set("users/alice/notifications/n1", notification);
   emitNotifications(app, true, [notification]);
@@ -692,6 +725,59 @@ test("opening before unread notifications load still clears older notifications"
   assert.equal(app.docs.get("users/alice/notifications/old").read, true);
 });
 
+test("opening and reconnecting reconcile unread and message snapshots with the server", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, true, []);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  const unreadListener = app.listeners.findLast((item) => !item.closed
+    && item.target.base?.path === "users/alice/notifications"
+    && item.target.constraints.some((constraint) => constraint.field === "read"));
+  assert.equal(messages.options.includeMetadataChanges, true);
+  assert.equal(unreadListener.options.includeMetadataChanges, true);
+  const old = { id: "old", conversationId: "room", messageId: "outside-window", read: false };
+  app.docs.set("users/alice/notifications/old", old);
+  emitNotifications(app, true, [], true);
+  messages.next({ docs: [], metadata: { fromCache: true } });
+  emitNotifications(app, true, [old]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, false);
+  messages.next({ docs: [], metadata: { fromCache: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, true);
+
+  const reconnected = { id: "reconnected", conversationId: "room", messageId: "also-outside-window", read: false };
+  app.docs.set("users/alice/notifications/reconnected", reconnected);
+  messages.next({ docs: [], metadata: { fromCache: true } });
+  emitNotifications(app, true, [], true);
+  messages.next({ docs: [], metadata: { fromCache: false } });
+  assert.equal(app.docs.get("users/alice/notifications/reconnected").read, false);
+  emitNotifications(app, true, [reconnected]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/reconnected").read, true);
+});
+
+test("hidden conversations retain unread notifications until visible", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  app.document.hidden = true;
+  const notification = { id: "n1", conversationId: "room", messageId: "m1", read: false };
+  app.docs.set("users/alice/notifications/n1", notification);
+  emitNotifications(app, true, [notification]);
+  messages.next({ docs: [{ id: "m1", data: () => ({ senderId: "bob", text: "Hello" }) }] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  app.document.hidden = false;
+  app.document.handlers.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+});
+
 test("opening a conversation batches unread notifications and reports failures", async () => {
   const app = createApp();
   await signIn(app);
@@ -705,6 +791,7 @@ test("opening a conversation batches unread notifications and reports failures",
   const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
   app.failBatch(new Error("Server unavailable"));
   messages.next({ docs: [] });
+  emitNotifications(app, true, unread);
   await new Promise(setImmediate);
   assert.match(app.element("#status").textContent, /Could not mark conversation notifications as read/);
   assert.equal(app.docs.get("users/alice/notifications/n0").read, false);

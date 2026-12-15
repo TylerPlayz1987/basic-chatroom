@@ -230,7 +230,11 @@ test("message snapshots load uncached sender profiles", async () => {
       exists: () => true,
       data: () => ({ username: ref === "users/sender" ? "sendername" : "member" })
     }),
-    onSnapshot: (target, next, error) => {
+    onSnapshot: (target, options, next, error) => {
+      if (typeof options === "function") {
+        error = next;
+        next = options;
+      }
       listeners.push({ target, next, error });
       return () => {};
     }
@@ -239,7 +243,7 @@ test("message snapshots load uncached sender profiles", async () => {
   await app.run('openConversation({ id: "room", type: "room", visibility: "private", name: "Room", members: ["user-1"] })');
   const messages = listeners.find(({ target }) =>
     target.kind === "query" && target.base.path === "conversations/room/messages");
-  messages.next({ docs: [{ id: "message", data: () => ({ senderId: "sender", text: "hello" }) }] });
+  messages.next({ metadata: { fromCache: false }, docs: [{ id: "message", data: () => ({ senderId: "sender", text: "hello" }) }] });
   await new Promise(setImmediate);
   assert.equal(app.run('profileName("sender")'), "sendername");
   assert.equal(app.element("#messages").children[0].children[0].children[0].textContent, "@sendername");
