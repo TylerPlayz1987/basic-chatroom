@@ -404,7 +404,7 @@ function refreshProfileViews() {
   renderConversations();
   if (activeConversation) {
     updateConversationView();
-    renderMessages();
+    renderMessages({ preserveScroll: true });
     if (roomSettingsDialog.open && activeConversation.type === "room") renderRoomSettings();
   }
 }
@@ -525,7 +525,8 @@ function renderReplyPreview() {
   replyPreview.hidden = false;
 }
 
-function renderMessages() {
+function renderMessages({ preserveScroll = false } = {}) {
+  const scrollTop = messagesList.scrollTop;
   messagesList.replaceChildren();
   const byId = new Map(activeMessages.map((message) => [message.id, message]));
 
@@ -616,7 +617,7 @@ function renderMessages() {
     messagesList.append(item);
   }
 
-  messagesList.scrollTop = messagesList.scrollHeight;
+  messagesList.scrollTop = preserveScroll ? scrollTop : messagesList.scrollHeight;
   renderReplyPreview();
 }
 
@@ -1162,7 +1163,7 @@ profileForm.addEventListener("submit", async (event) => {
     if (currentUser?.uid === uid) {
       applyProfile(updatedProfile);
       renderConversations();
-      if (activeConversation) renderMessages();
+      if (activeConversation) renderMessages({ preserveScroll: true });
       profileStatus.textContent = "Profile saved.";
     }
   } catch (error) {
@@ -1185,10 +1186,14 @@ passwordForm.addEventListener("submit", async (event) => {
   saveButton.disabled = true;
   passwordStatus.textContent = "Changing passcode…";
   try {
-    if (!currentUser.email) throw new Error("This account has no email address.");
-    const credential = EmailAuthProvider.credential(currentUser.email, oldPasscode);
-    await reauthenticateWithCredential(currentUser, credential);
-    await updatePassword(currentUser, newPasscode);
+    const user = currentUser;
+    if (!user?.email) throw new Error("This account has no email address.");
+    const credential = EmailAuthProvider.credential(user.email, oldPasscode);
+    await reauthenticateWithCredential(user, credential);
+    if (currentUser !== user || auth.currentUser !== user) {
+      throw new Error("Your session changed. Please sign in again.");
+    }
+    await updatePassword(user, newPasscode);
     passwordForm.reset();
     passwordStatus.textContent = "Passcode changed.";
   } catch (error) {

@@ -18,7 +18,10 @@ class Element {
   get textContent() { return this.children.map((child) => child.textContent).join(""); }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) {
+    this.children = children;
+    if (this.tag === "#messages") this.scrollTop = 0;
+  }
   addEventListener(name, callback) { this.handlers[name] = callback; }
   setAttribute(name, value) { this[name] = value; }
   showModal() { this.open = true; }
@@ -47,22 +50,28 @@ function createApp() {
     ["usernames/bob", { uid: "bob" }]
   ]);
   const user = { uid: "alice", email: "alice@example.com" };
+  const auth = { currentUser: null };
   const batches = [];
   const passwordCalls = [];
   const listeners = [];
   let unreadFetchError = null;
+  let reauthenticate = async () => {};
   let nextId = 0;
   const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
   const firebase = {
     initializeApp: () => ({}),
-    getAuth: () => ({}),
+    getAuth: () => auth,
     getFirestore: () => ({}),
     onAuthStateChanged: () => {},
-    signInWithEmailAndPassword: async () => ({ user }),
+    signInWithEmailAndPassword: async () => {
+      auth.currentUser = user;
+      return { user };
+    },
     EmailAuthProvider: { credential: (email, password) => ({ email, password }) },
     reauthenticateWithCredential: async (account, credential) => {
       passwordCalls.push(["reauthenticate", credential.password]);
       if (credential.password !== "old-password") throw new Error("Wrong current passcode");
+      await reauthenticate();
     },
     updatePassword: async (account, password) => passwordCalls.push(["update", password]),
     doc: (base, ...parts) => parts.length ? parts.join("/") : `${base.path}/generated-${++nextId}`,
@@ -132,7 +141,8 @@ function createApp() {
   const context = vm.createContext({ firebase, document, URL, window: { confirm: () => true }, console: { error() {} } });
   vm.runInContext(source, context);
   return {
-    context, docs, batches, listeners, passwordCalls, document, formatButtons, element: getElement,
+    context, docs, batches, listeners, passwordCalls, document, formatButtons, auth, element: getElement,
+    onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; }
   };
 }
@@ -190,6 +200,27 @@ test("passcode changes reauthenticate first", async () => {
   await app.element("#password-form").handlers.submit({ preventDefault() {} });
   assert.equal(app.passwordCalls[2][0], "update");
   assert.equal(app.passwordCalls[2][1], "new-password");
+});
+
+test("passcode changes stop if the session changes during reauthentication", async () => {
+  for (const changeSession of [
+    (app) => { app.auth.currentUser = { uid: "bob", email: "bob@example.com" }; },
+    (app) => { app.auth.currentUser = null; },
+    (app) => { app.context.resetSessionView(); }
+  ]) {
+    const app = createApp();
+    await signIn(app);
+    let resume;
+    app.onReauthenticate(() => new Promise((resolve) => { resume = resolve; }));
+    app.element("#current-passcode").value = "old-password";
+    app.element("#new-passcode").value = "new-password";
+    const pending = app.element("#password-form").handlers.submit({ preventDefault() {} });
+    changeSession(app);
+    resume();
+    await pending;
+    assert.equal(app.passwordCalls.length, 1);
+    assert.match(app.element("#password-status").textContent, /session changed/);
+  }
 });
 
 test("formatting uses safe elements and hides spoilers in previews", () => {
@@ -322,6 +353,33 @@ test("statuses update for conversation users outside the profile list", async ()
 
   app.context.closeConversation();
   assert.equal(bob.closed, true);
+});
+
+test("profile refreshes preserve message scroll without changing message snapshot scrolling", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
+  const messages = app.element("#messages");
+  messages.scrollHeight = 1000;
+  messages.scrollTop = 250;
+
+  const profiles = app.listeners.find((item) => item.target.base?.path === "users");
+  profiles.next({ forEach: (callback) => callback({
+    id: "alice", data: () => app.docs.get("users/alice")
+  }) });
+  assert.equal(messages.scrollTop, 250);
+
+  const bob = app.listeners.find((item) => item.target === "users/bob");
+  bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Away" }) });
+  assert.equal(messages.scrollTop, 250);
+
+  app.element("#open-settings").handlers.click();
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(messages.scrollTop, 250);
+
+  const messageListener = app.listeners.find((item) => item.target.base?.path === "conversations/dm/messages");
+  messageListener.next({ docs: [] });
+  assert.equal(messages.scrollTop, 1000);
 });
 
 test("mark all read includes muted and older notifications in batches", async () => {
