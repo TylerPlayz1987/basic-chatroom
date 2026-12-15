@@ -16,6 +16,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  arrayUnion,
   getDoc,
   getDocs,
   getDocsFromServer,
@@ -93,6 +94,8 @@ const roomPermissionsForm = document.querySelector("#room-permissions-form");
 let currentUser = null;
 let currentProfile = null;
 let activeUid = null;
+let sessionGeneration = 0;
+let conversationGeneration = 0;
 let signupInProgress = false;
 let activeConversation = null;
 let activeMessages = [];
@@ -118,6 +121,7 @@ const mutedConversations = new Set();
 const profileCache = new Map();
 const listedProfileIds = new Set();
 const extraProfileUnsubscribers = new Map();
+const pendingProfiles = new Map();
 const conversationCache = new Map();
 const conversationLists = {
   public: [],
@@ -302,6 +306,7 @@ function clearSessionListeners() {
   extraProfileUnsubscribers.forEach((unsubscribe) => unsubscribe());
   extraProfileUnsubscribers.clear();
   listedProfileIds.clear();
+  pendingProfiles.clear();
   messageUnsubscribe = null;
   notificationUnsubscribe = null;
   unreadNotificationUnsubscribe = null;
@@ -313,6 +318,8 @@ function clearSessionListeners() {
 }
 
 function resetSessionView() {
+  sessionGeneration++;
+  conversationGeneration++;
   clearSessionListeners();
   activeUid = null;
   currentUser = null;
@@ -336,6 +343,7 @@ function resetSessionView() {
   notificationStatus.textContent = "";
   firstNotificationSnapshot = true;
   profileCache.clear();
+  pendingProfiles.clear();
   conversationCache.clear();
   conversationLists.public = [];
   conversationLists.private = [];
@@ -343,10 +351,16 @@ function resetSessionView() {
   authPanel.hidden = false;
   chatApp.hidden = true;
   notificationsPanel.hidden = true;
+  passcodeInput.value = "";
+  messageInput.value = "";
+  replyPreview.hidden = true;
+  replyPreviewText.textContent = "";
+  document.querySelector("#conversation-title").textContent = "";
+  document.querySelector("#conversation-view").hidden = true;
+  document.querySelector("#empty-state").hidden = false;
+  currentUserLabel.textContent = "";
   document.querySelector("#toggle-notifications").setAttribute("aria-expanded", "false");
   messagesList.replaceChildren();
-  document.querySelector("#empty-state").hidden = false;
-  document.querySelector("#conversation-view").hidden = true;
   updateConversationView();
   renderConversations();
   renderNotifications();
@@ -354,11 +368,14 @@ function resetSessionView() {
 
 async function activateUser(user) {
   if (activeUid === user.uid) return;
+  resetSessionView();
+  const generation = sessionGeneration;
   activeUid = user.uid;
   currentUser = user;
 
   try {
     const profileSnapshot = await getDoc(doc(db, "users", user.uid));
+    if (generation !== sessionGeneration) return;
     if (!profileSnapshot.exists()) {
       throw new Error("This account has no chat profile. Sign out and create the account again.");
     }
@@ -369,6 +386,7 @@ async function activateUser(user) {
     setStatus("Loading chat…");
 
     const profiles = await getDocs(query(collection(db, "users"), limit(500)));
+    if (generation !== sessionGeneration) return;
     profiles.forEach((profile) => {
       listedProfileIds.add(profile.id);
       profileCache.set(profile.id, profile.data());
@@ -376,6 +394,7 @@ async function activateUser(user) {
     profileCache.set(user.uid, currentProfile);
 
     profileUnsubscribe = onSnapshot(query(collection(db, "users"), limit(500)), (snapshot) => {
+      if (generation !== sessionGeneration) return;
       listedProfileIds.clear();
       snapshot.forEach((profile) => {
         listedProfileIds.add(profile.id);
@@ -385,6 +404,7 @@ async function activateUser(user) {
       syncExtraProfiles();
       refreshProfileViews();
     }, (error) => {
+      if (generation !== sessionGeneration) return;
       console.error("Could not update profiles:", error);
       setStatus(`Could not update profiles. ${readableError(error)}`);
     });
@@ -393,6 +413,7 @@ async function activateUser(user) {
     syncExtraProfiles();
     setStatus("Connected");
   } catch (error) {
+    if (generation !== sessionGeneration) return;
     console.error("Could not initialize the chat session:", error);
     setAuthStatus(readableError(error));
     await signOut(auth);
@@ -411,6 +432,7 @@ function refreshProfileViews() {
 
 function syncExtraProfiles() {
   if (!currentUser) return;
+  const generation = sessionGeneration;
   const needed = new Set([
     currentUser.uid,
     ...conversationLists.direct.flatMap((conversation) => conversation.members),
@@ -426,6 +448,7 @@ function syncExtraProfiles() {
   for (const uid of needed) {
     if (listedProfileIds.has(uid) || extraProfileUnsubscribers.has(uid)) continue;
     const unsubscribe = onSnapshot(doc(db, "users", uid), (snapshot) => {
+      if (generation !== sessionGeneration) return;
       if (snapshot.exists()) {
         profileCache.set(uid, snapshot.data());
         if (uid === currentUser?.uid) applyProfile(snapshot.data());
@@ -434,6 +457,7 @@ function syncExtraProfiles() {
       }
       refreshProfileViews();
     }, (error) => {
+      if (generation !== sessionGeneration) return;
       console.error("Could not load a conversation profile:", error);
       setStatus(`Could not load a conversation profile. ${readableError(error)}`);
     });
@@ -441,12 +465,41 @@ function syncExtraProfiles() {
   }
 }
 
+function loadMissingProfiles(userIds) {
+  const generation = sessionGeneration;
+  for (const uid of new Set(userIds)) {
+    if (!uid || profileCache.has(uid) || pendingProfiles.has(uid)) continue;
+    const pending = getDoc(doc(db, "users", uid))
+      .then((snapshot) => {
+        if (generation !== sessionGeneration || !snapshot.exists()) return;
+        profileCache.set(uid, snapshot.data());
+        renderConversations();
+        renderNotifications();
+        if (activeConversation) {
+          updateConversationView();
+          renderMessages({ preserveScroll: true });
+        }
+      })
+      .catch((error) => console.error("Could not load profile:", error))
+      .finally(() => {
+        if (pendingProfiles.get(uid) === pending) pendingProfiles.delete(uid);
+      });
+    pendingProfiles.set(uid, pending);
+  }
+}
+
 function subscribeToList(key, listQuery) {
+  const generation = sessionGeneration;
   const unsubscribe = onSnapshot(listQuery, (snapshot) => {
+    if (generation !== sessionGeneration) return;
     const previous = conversationLists[key];
     conversationLists[key] = snapshot.docs.map((item) => {
       const conversation = { id: item.id, ...item.data() };
       conversationCache.set(item.id, conversation);
+      if (activeConversation?.id === item.id) {
+        activeConversation = conversation;
+        document.querySelector("#conversation-title").textContent = conversationTitle(conversation);
+      }
       return conversation;
     });
     if (activeConversation) {
@@ -460,8 +513,10 @@ function subscribeToList(key, listQuery) {
       }
     }
     syncExtraProfiles();
+    loadMissingProfiles(conversationLists[key].flatMap((conversation) => conversation.members));
     renderConversations();
   }, (error) => {
+    if (generation !== sessionGeneration) return;
     console.error(`Could not load ${key} conversations:`, error);
     setStatus(`Could not load ${key} conversations. ${readableError(error)}`);
   });
@@ -622,8 +677,25 @@ function renderMessages({ preserveScroll = false } = {}) {
 }
 
 async function openConversation(conversation) {
+  const generation = sessionGeneration;
+  const opening = ++conversationGeneration;
   try {
-    if (!conversation.members.includes(currentUser.uid)) {
+    if (conversation.type === "room" && conversation.visibility === "public"
+      && !conversation.members.includes(currentUser.uid)) {
+      try {
+        await updateDoc(doc(db, "conversations", conversation.id), {
+          members: arrayUnion(currentUser.uid)
+        });
+        if (generation !== sessionGeneration || opening !== conversationGeneration) return;
+        conversation = conversationCache.get(conversation.id) ?? conversation;
+        if (!conversation.members.includes(currentUser.uid)) {
+          conversation = { ...conversation, members: [...conversation.members, currentUser.uid] };
+        }
+      } catch (error) {
+        console.error("Could not join public room:", error);
+      }
+      if (generation !== sessionGeneration || opening !== conversationGeneration) return;
+    } else if (!conversation.members.includes(currentUser.uid)) {
       throw new Error("Join this room before opening it.");
     }
 
@@ -645,12 +717,20 @@ async function openConversation(conversation) {
       limit(100)
     );
     messageUnsubscribe = onSnapshot(recentMessages, (snapshot) => {
-      if (activeConversation?.id !== conversation.id) return;
+      if (generation !== sessionGeneration || opening !== conversationGeneration
+        || activeConversation?.id !== conversation.id) return;
       activeMessages = snapshot.docs.reverse().map((item) => ({ id: item.id, ...item.data() }));
       syncExtraProfiles();
+      loadMissingProfiles(activeMessages.map((message) => message.senderId));
       renderMessages();
-      setStatus(`Connected to ${conversationTitle(conversation)}`);
+      const viewingOnly = activeConversation.type === "room"
+        && activeConversation.visibility === "public"
+        && !activeConversation.members.includes(currentUser.uid);
+      setStatus(viewingOnly
+        ? `Viewing ${conversationTitle(activeConversation)} (not joined for notifications)`
+        : `Connected to ${conversationTitle(activeConversation)}`);
     }, (error) => {
+      if (generation !== sessionGeneration || opening !== conversationGeneration) return;
       console.error("Could not load messages:", error);
       if (error.code === "permission-denied" && activeConversation?.id === conversation.id) {
         closeConversation("You no longer have access to this conversation.");
@@ -659,6 +739,7 @@ async function openConversation(conversation) {
       setStatus(`Could not load messages. ${readableError(error)}`);
     });
   } catch (error) {
+    if (generation !== sessionGeneration || opening !== conversationGeneration) return;
     console.error("Could not open conversation:", error);
     setStatus(`Could not open conversation. ${readableError(error)}`);
   }
@@ -1515,20 +1596,32 @@ document.querySelector("#dm-form").addEventListener("submit", async (event) => {
     if (!recipient) throw new Error(`No account found for @${username}.`);
     if (recipient.uid === currentUser.uid) throw new Error("You cannot start a DM with yourself.");
 
-    let conversation = conversationLists.direct.find((item) => item.members.includes(recipient.uid));
+    const existingConversations = await getDocs(query(
+      collection(db, "conversations"),
+      where("type", "==", "dm"),
+      where("members", "array-contains", currentUser.uid)
+    ));
+    let conversation = existingConversations.docs
+      .map((item) => ({ id: item.id, ...item.data() }))
+      .find((item) => item.members.includes(recipient.uid));
     if (!conversation) {
-      const conversationRef = await addDoc(collection(db, "conversations"), {
-        type: "dm",
-        createdBy: currentUser.uid,
-        members: [currentUser.uid, recipient.uid],
-        createdAt: serverTimestamp()
+      const members = [
+        { uid: currentUser.uid, username: currentProfile.username },
+        recipient
+      ].sort((a, b) => a.username < b.username ? -1 : 1);
+      const conversationRef = doc(db, "conversations", `dm:${members[0].username}:${members[1].username}`);
+      conversation = await runTransaction(db, async (transaction) => {
+        const existing = await transaction.get(conversationRef);
+        if (existing.exists()) return { id: conversationRef.id, ...existing.data() };
+        const data = {
+          type: "dm",
+          createdBy: currentUser.uid,
+          members: members.map((member) => member.uid),
+          createdAt: serverTimestamp()
+        };
+        transaction.set(conversationRef, data);
+        return { id: conversationRef.id, ...data };
       });
-      conversation = {
-        id: conversationRef.id,
-        type: "dm",
-        createdBy: currentUser.uid,
-        members: [currentUser.uid, recipient.uid]
-      };
     }
     document.querySelector("#dm-username").value = "";
     await openConversation(conversation);

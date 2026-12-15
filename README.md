@@ -2,7 +2,7 @@
 
 A small, real-time chat page that you can host on Firebase and embed in Google Sites.
 
-## Deploy the notification and status update
+## Deploy the latest updates
 
 1. In the Firebase Console, confirm that **Authentication → Sign-in method →
    Email/Password** is enabled and that a Firestore database exists.
@@ -20,8 +20,11 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
    If you use another project, replace the project ID with yours.
 4. Wait for any new Firestore indexes to finish building in the Firebase
    Console. Open your Firebase Hosting URL, refresh, and follow the checklist
-   below. The new notification preferences and custom statuses use the updated
-   Firestore rules; no new Firebase service or manual data migration is needed.
+   below. The latest updates use the deployed Firestore rules; no new Firebase
+   service or manual data migration is needed.
+5. Test sign-in, and create an account with an email, a unique username, and a
+   passcode of at least 10 characters. Sign out and sign back in to check both
+   flows.
 
 Existing rooms need no manual data migration: their creator is treated as the
 initial owner, and admins start with no permissions until an owner grants them.
@@ -89,6 +92,11 @@ Use two test accounts in separate browsers or an incognito window.
    ```
 
 Firebase prints a Hosting URL after deployment.
+
+If sign-in or account creation fails after deployment, check the message on the
+page and the browser console. Confirm that Email/Password sign-in is enabled,
+Firestore exists, and the current site and Firestore rules have been deployed
+to the same Firebase project. Redeploy after changing the code or rules.
 
 ## Using the chat
 

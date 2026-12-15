@@ -191,6 +191,13 @@
         flex-direction: column;
       }
 
+      #conversation-view {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-height: 0;
+      }
+
       #empty-state {
         margin: auto;
         color: #5f6368;
@@ -505,7 +512,7 @@
       <form id="auth-form">
         <input id="email" type="email" autocomplete="email" placeholder="Email" aria-label="Email" required>
         <input id="username" autocomplete="username" maxlength="20" placeholder="Username (3–20 lowercase letters, numbers, or _)" aria-label="Username">
-        <input id="passcode" type="password" autocomplete="current-password" minlength="10" maxlength="128" placeholder="Passcode (at least 10 characters)" aria-label="Passcode" required>
+        <input id="passcode" type="password" autocomplete="current-password" placeholder="Passcode" aria-label="Passcode" required>
         <div class="topbar-actions">
           <button type="submit" name="action" value="create">Create account</button>
           <button type="submit" name="action" value="signin">Sign in</button>

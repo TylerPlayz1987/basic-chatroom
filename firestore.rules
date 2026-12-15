@@ -291,6 +291,13 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
+      allow get: if signedIn()
+        && !exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (
+          conversationId.matches('^dm:' + get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username + ':[a-z0-9_]{3,20}$')
+          || conversationId.matches('^dm:[a-z0-9_]{3,20}:' + get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username + '$')
+        );
       allow read: if signedIn()
         && (
           (resource.data.type == 'room' && resource.data.visibility == 'public')
@@ -329,6 +336,14 @@ service cloud.firestore {
             ])
             && request.resource.data.members.size() == 2
             && request.resource.data.members[0] != request.resource.data.members[1]
+            && exists(/databases/$(database)/documents/users/$(request.resource.data.members[0]))
+            && exists(/databases/$(database)/documents/users/$(request.resource.data.members[1]))
+            && get(/databases/$(database)/documents/users/$(request.resource.data.members[0])).data.username
+              < get(/databases/$(database)/documents/users/$(request.resource.data.members[1])).data.username
+            && conversationId == 'dm:'
+              + get(/databases/$(database)/documents/users/$(request.resource.data.members[0])).data.username
+              + ':'
+              + get(/databases/$(database)/documents/users/$(request.resource.data.members[1])).data.username
           )
         );
 
