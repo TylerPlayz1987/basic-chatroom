@@ -21,6 +21,15 @@
         margin: 0;
       }
 
+      #version {
+        position: fixed;
+        right: 12px;
+        bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+        font-size: 0.75rem;
+        line-height: 20px;
+        pointer-events: none;
+      }
+
       button,
       input,
       select {
@@ -50,6 +59,7 @@
       #auth-panel {
         max-width: 440px;
         margin: 8vh auto;
+        margin-bottom: max(8vh, calc(36px + env(safe-area-inset-bottom, 0px)));
         padding: 20px;
         border: 1px solid #dadce0;
         border-radius: 10px;
@@ -57,7 +67,12 @@
       }
 
       #auth-form,
-      #room-form {
+      #room-form,
+      #room-details-form,
+      #room-add-form,
+      #room-permissions-form,
+      #profile-form,
+      #password-form {
         display: grid;
         gap: 10px;
       }
@@ -79,7 +94,7 @@
       #chat-app {
         display: flex;
         flex-direction: column;
-        height: 100dvh;
+        height: calc(100dvh - 28px - env(safe-area-inset-bottom, 0px));
         max-width: 1100px;
         margin: 0 auto;
         padding: 12px;
@@ -231,7 +246,8 @@
       }
 
       .message-actions button,
-      #emoji-picker button {
+      #emoji-picker button,
+      #format-picker button {
         padding: 4px 8px;
         border-color: #dadce0;
         color: #202124;
@@ -259,6 +275,151 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         gap: 8px;
+      }
+
+      #image-url {
+        grid-column: 1 / -1;
+      }
+
+      .avatar {
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        object-fit: cover;
+      }
+
+      .message-image {
+        display: block;
+        max-width: min(100%, 400px);
+        max-height: 400px;
+        margin: 8px 0;
+        object-fit: contain;
+      }
+
+      .spoiler {
+        padding: 2px 6px;
+        color: #fff;
+        background: #454b54;
+        font-size: inherit;
+      }
+
+      #format-picker,
+      #emoji-picker {
+        flex-wrap: wrap;
+        margin-bottom: 6px;
+      }
+
+      #settings-dialog label {
+        display: grid;
+        gap: 4px;
+      }
+
+      #settings-dialog .checkbox-label {
+        display: flex;
+        align-items: center;
+      }
+
+      #settings-dialog hr {
+        margin: 18px 0;
+      }
+
+      #room-settings-dialog,
+      #discover-dialog {
+        max-height: 85vh;
+        overflow-y: auto;
+      }
+
+      #room-settings-dialog label {
+        display: block;
+        margin: 6px 0;
+      }
+
+      #room-members,
+      #room-requests,
+      #public-room-list {
+        padding-left: 20px;
+      }
+
+      #room-members li,
+      #room-requests li,
+      #public-room-list li {
+        margin: 10px 0;
+        overflow-wrap: anywhere;
+      }
+
+      #room-members select,
+      #room-members button,
+      #room-requests button {
+        margin: 4px;
+      }
+
+      #discover-search,
+      #room-details-name,
+      #room-details-description,
+      #room-add-username,
+      #room-description {
+        width: 100%;
+      }
+
+      html[data-theme="dark"] {
+        color-scheme: dark;
+        color: #e8eaed;
+        background: #17191c;
+      }
+
+      html[data-theme="dark"] #auth-panel,
+      html[data-theme="dark"] aside,
+      html[data-theme="dark"] #conversation-panel,
+      html[data-theme="dark"] #notifications-panel,
+      html[data-theme="dark"] dialog {
+        color: #e8eaed;
+        border-color: #555b64;
+        background: #24272b;
+      }
+
+      html[data-theme="dark"] input,
+      html[data-theme="dark"] select {
+        color: #e8eaed;
+        border-color: #555b64;
+        background: #17191c;
+      }
+
+      html[data-theme="dark"] aside h2,
+      html[data-theme="dark"] #status,
+      html[data-theme="dark"] #auth-status,
+      html[data-theme="dark"] #empty-state,
+      html[data-theme="dark"] .message-heading,
+      html[data-theme="dark"] .reply-quote {
+        color: #bdc1c6;
+      }
+
+      html[data-theme="dark"] .message-heading strong,
+      html[data-theme="dark"] .conversation-list button,
+      html[data-theme="dark"] .message-actions button,
+      html[data-theme="dark"] #emoji-picker button,
+      html[data-theme="dark"] #format-picker button,
+      html[data-theme="dark"] #notification-list button {
+        color: #e8eaed;
+      }
+
+      html[data-theme="dark"] .message-actions button,
+      html[data-theme="dark"] #emoji-picker button,
+      html[data-theme="dark"] #format-picker button,
+      html[data-theme="dark"] #notification-list button {
+        border-color: #555b64;
+        background: #34383e;
+      }
+
+      html[data-theme="dark"] .conversation-list button:hover,
+      html[data-theme="dark"] .conversation-list button.selected,
+      html[data-theme="dark"] #notification-list button.unread,
+      html[data-theme="dark"] #reply-preview {
+        background: #34445c;
+      }
+
+      html[data-theme="dark"] #messages,
+      html[data-theme="dark"] #messages li {
+        border-color: #555b64;
       }
 
       #notifications-panel {
@@ -336,6 +497,11 @@
         .topbar-actions button {
           padding: 7px;
         }
+
+        .topbar,
+        .topbar-actions {
+          flex-wrap: wrap;
+        }
       }
     </style>
   </head>
@@ -361,6 +527,7 @@
         <h1>Chatroom</h1>
         <div class="topbar-actions">
           <span id="current-user"></span>
+          <button id="open-settings" type="button">Settings</button>
           <button id="toggle-notifications" type="button" aria-expanded="false">Notifications <span id="notification-count">0</span></button>
           <button id="sign-out" type="button">Sign out</button>
         </div>
@@ -368,11 +535,14 @@
       <p id="status" role="status" aria-live="polite"></p>
       <section id="notifications-panel" hidden aria-label="Notifications">
         <h2>Recent activity</h2>
+        <button id="mark-all-read" type="button" disabled>Mark all as read</button>
+        <p id="notification-status" role="status" aria-live="polite"></p>
         <ol id="notification-list"></ol>
       </section>
       <div class="layout">
         <aside>
           <button id="create-room" type="button">Create a chatroom</button>
+          <button id="find-public-rooms" type="button">Find public rooms</button>
           <form id="dm-form">
             <input id="dm-username" autocomplete="off" placeholder="Username for a DM" aria-label="Username for a direct message" required>
             <button type="submit">Start DM</button>
@@ -389,7 +559,13 @@
           <div id="conversation-view" hidden>
             <header class="conversation-heading">
               <h2 id="conversation-title"></h2>
+              <div class="topbar-actions">
+                <button id="toggle-conversation-notifications" type="button" aria-pressed="false" disabled>Mute notifications</button>
+                <button id="open-room-settings" type="button" hidden>Room settings</button>
+                <button id="leave-room" type="button" hidden>Leave room</button>
+              </div>
             </header>
+            <p id="conversation-description"></p>
             <ol id="messages" aria-label="Chat messages"></ol>
             <div id="reply-preview" hidden>
               <span id="reply-preview-text"></span>
@@ -403,9 +579,17 @@
               <button type="button" data-emoji="🎉">🎉</button>
               <button type="button" data-emoji="😊">😊</button>
             </div>
+            <div id="format-picker" class="composer-tools" aria-label="Text formatting">
+              <button type="button" data-format="**" aria-label="Bold"><strong>B</strong></button>
+              <button type="button" data-format="*" aria-label="Italic"><em>I</em></button>
+              <button type="button" data-format="__" aria-label="Underline"><u>U</u></button>
+              <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
+              <button type="button" data-format="||">Spoiler</button>
+            </div>
             <form id="message-form">
-              <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off" required>
+              <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off">
               <button id="send" type="submit">Send</button>
+              <input id="image-url" type="url" maxlength="2048" placeholder="Optional HTTPS image link" aria-label="Image link">
             </form>
           </div>
         </section>
@@ -416,6 +600,7 @@
       <form id="room-form">
         <h2>Create a chatroom</h2>
         <input id="room-name" maxlength="50" placeholder="Room name" aria-label="Room name" required>
+        <input id="room-description" maxlength="300" placeholder="Description (optional)" aria-label="Room description">
         <select id="room-visibility" aria-label="Room visibility">
           <option value="public">Public — anyone signed in can join</option>
           <option value="private">Private — invite members by username</option>
@@ -429,6 +614,94 @@
       </form>
     </dialog>
 
+    <dialog id="discover-dialog" aria-labelledby="discover-title">
+      <h2 id="discover-title">Find public rooms</h2>
+      <input id="discover-search" placeholder="Search rooms" aria-label="Search public rooms">
+      <p id="discover-status" role="status" aria-live="polite"></p>
+      <ul id="public-room-list"></ul>
+      <div class="dialog-actions">
+        <button id="close-discover" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <dialog id="room-settings-dialog" aria-labelledby="room-settings-title">
+      <h2 id="room-settings-title">Room settings</h2>
+      <p id="room-settings-status" role="status" aria-live="polite"></p>
+      <form id="room-details-form">
+        <label>Room name
+          <input id="room-details-name" maxlength="50" required>
+        </label>
+        <label>Description
+          <input id="room-details-description" maxlength="300">
+        </label>
+        <button id="save-room-details" type="submit">Save room details</button>
+      </form>
+      <hr>
+      <form id="room-add-form">
+        <label>Add a member by username
+          <input id="room-add-username" maxlength="20" required>
+        </label>
+        <button type="submit">Add member</button>
+      </form>
+      <h3>Members</h3>
+      <ul id="room-members"></ul>
+      <section id="room-requests-section">
+        <h3>Requests to rejoin</h3>
+        <ul id="room-requests"></ul>
+      </section>
+      <form id="room-permissions-form">
+        <h3>Admin permissions</h3>
+        <label><input type="checkbox" data-room-permission="rename"> Rename room</label>
+        <label><input type="checkbox" data-room-permission="editDescription"> Edit description</label>
+        <label><input type="checkbox" data-room-permission="addMembers"> Add members and review rejoin requests</label>
+        <label><input type="checkbox" data-room-permission="removeMembers"> Remove regular members</label>
+        <label><input type="checkbox" data-room-permission="manageAdmins"> Promote and demote admins</label>
+        <button type="submit">Save admin permissions</button>
+      </form>
+      <div class="dialog-actions">
+        <button id="close-room-settings" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <form id="profile-form">
+        <label>Username
+          <input id="settings-username" maxlength="20" required>
+        </label>
+        <label>Display name (optional)
+          <input id="settings-display-name" maxlength="40">
+        </label>
+        <label>Custom status (optional)
+          <input id="settings-custom-status" maxlength="100" placeholder="What are you up to?">
+        </label>
+        <label>Profile picture HTTPS link (optional)
+          <input id="settings-photo-url" type="url" maxlength="2048">
+        </label>
+        <label class="checkbox-label">
+          <input id="settings-dark-mode" type="checkbox"> Dark mode
+        </label>
+        <button type="submit">Save profile</button>
+        <p id="profile-status" role="status" aria-live="polite"></p>
+      </form>
+      <hr>
+      <form id="password-form">
+        <h2>Change passcode</h2>
+        <label>Current passcode
+          <input id="current-passcode" type="password" autocomplete="current-password" required>
+        </label>
+        <label>New passcode (at least 10 characters)
+          <input id="new-passcode" type="password" autocomplete="new-password" minlength="10" maxlength="128" required>
+        </label>
+        <button type="submit">Change passcode</button>
+        <p id="password-status" role="status" aria-live="polite"></p>
+      </form>
+      <div class="dialog-actions">
+        <button id="close-settings" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <footer id="version">v0.2.0</footer>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

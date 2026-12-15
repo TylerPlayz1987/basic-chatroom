@@ -1,21 +1,25 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
+  EmailAuthProvider,
   createUserWithEmailAndPassword,
   deleteUser,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signOut
+  signOut,
+  updatePassword
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   addDoc,
-  arrayUnion,
   collection,
   deleteDoc,
   doc,
+  arrayUnion,
   getDoc,
   getDocs,
+  getDocsFromServer,
   getFirestore,
   limit,
   onSnapshot,
@@ -23,6 +27,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch
@@ -61,6 +66,30 @@ const replyPreviewText = document.querySelector("#reply-preview-text");
 const notificationsPanel = document.querySelector("#notifications-panel");
 const notificationList = document.querySelector("#notification-list");
 const notificationCount = document.querySelector("#notification-count");
+const notificationStatus = document.querySelector("#notification-status");
+const markAllReadButton = document.querySelector("#mark-all-read");
+const muteConversationButton = document.querySelector("#toggle-conversation-notifications");
+const settingsDialog = document.querySelector("#settings-dialog");
+const profileForm = document.querySelector("#profile-form");
+const settingsUsername = document.querySelector("#settings-username");
+const settingsDisplayName = document.querySelector("#settings-display-name");
+const settingsCustomStatus = document.querySelector("#settings-custom-status");
+const settingsPhotoUrl = document.querySelector("#settings-photo-url");
+const settingsDarkMode = document.querySelector("#settings-dark-mode");
+const profileStatus = document.querySelector("#profile-status");
+const passwordForm = document.querySelector("#password-form");
+const passwordStatus = document.querySelector("#password-status");
+const imageUrlInput = document.querySelector("#image-url");
+const roomDescriptionInput = document.querySelector("#room-description");
+const discoverDialog = document.querySelector("#discover-dialog");
+const discoverStatus = document.querySelector("#discover-status");
+const discoverSearch = document.querySelector("#discover-search");
+const publicRoomList = document.querySelector("#public-room-list");
+const roomSettingsDialog = document.querySelector("#room-settings-dialog");
+const roomSettingsStatus = document.querySelector("#room-settings-status");
+const roomDetailsForm = document.querySelector("#room-details-form");
+const roomAddForm = document.querySelector("#room-add-form");
+const roomPermissionsForm = document.querySelector("#room-permissions-form");
 
 let currentUser = null;
 let currentProfile = null;
@@ -73,10 +102,25 @@ let activeMessages = [];
 let replyToMessageId = null;
 let messageUnsubscribe = null;
 let notificationUnsubscribe = null;
+let unreadNotificationUnsubscribe = null;
+let notificationSettingsUnsubscribe = null;
+let profileUnsubscribe = null;
+let discoveryUnsubscribe = null;
 let conversationUnsubscribers = [];
+let discoveredRooms = [];
+let roomDetailsInitial = null;
+let roomPermissionsInitial = null;
 let notificationItems = [];
+let unreadNotificationItems = [];
+let notificationSettingsLoaded = false;
+let unreadNotificationsLoaded = false;
+let markingAllRead = false;
+let updatingMute = false;
 let firstNotificationSnapshot = true;
+const mutedConversations = new Set();
 const profileCache = new Map();
+const listedProfileIds = new Set();
+const extraProfileUnsubscribers = new Map();
 const pendingProfiles = new Map();
 const conversationCache = new Map();
 const conversationLists = {
@@ -98,6 +142,8 @@ function readableError(error) {
     "auth/email-already-in-use": "That email already has an account. Sign in or reset its passcode.",
     "auth/invalid-credential": "Email or passcode is incorrect.",
     "auth/invalid-email": "Enter a valid email address.",
+    "auth/wrong-password": "The current passcode is incorrect.",
+    "auth/requires-recent-login": "Please sign in again before changing your passcode.",
     "auth/too-many-requests": "Too many attempts. Wait a while and try again.",
     "auth/weak-password": "Choose a longer passcode.",
     "permission-denied": "You do not have permission to do that. Check that the Firestore rules are deployed.",
@@ -114,22 +160,160 @@ function validUsername(value) {
   return /^[a-z0-9_]{3,20}$/.test(value);
 }
 
+function validImageUrl(value) {
+  try {
+    const url = new URL(value);
+    return value.length <= 2048 && value.startsWith("https://") && !/\s/.test(value)
+      && url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function hideSpoilers(text) {
+  return text.replace(/\|\|[\s\S]+?\|\|/g, "[spoiler]");
+}
+
+function renderEmphasis(container, text, appendPlain) {
+  const pattern = /(\*\*|__|~~|\*)([\s\S]+?)\1/g;
+  const tags = { "**": "strong", "*": "em", "__": "u", "~~": "s" };
+  let position = 0;
+  for (const match of text.matchAll(pattern)) {
+    appendPlain(container, text.slice(position, match.index));
+    const formatted = document.createElement(tags[match[1]]);
+    renderEmphasis(formatted, match[2], appendPlain);
+    container.append(formatted);
+    position = match.index + match[0].length;
+  }
+  appendPlain(container, text.slice(position));
+}
+
+function renderFormattedText(container, text) {
+  // Protect spoilers before parsing formatting so overlapping markers cannot reveal them.
+  let marker = "\0spoiler:";
+  while (text.includes(marker)) marker += ":";
+  const spoilers = [];
+  const protectedText = text.replace(/\|\|([\s\S]+?)\|\|/g, (match, content) => {
+    const index = spoilers.push(content) - 1;
+    return `${marker}${index}${marker}`;
+  });
+
+  function appendPlain(target, value) {
+    let position = 0;
+    let start;
+    while ((start = value.indexOf(marker, position)) !== -1) {
+      const end = value.indexOf(marker, start + marker.length);
+      target.append(document.createTextNode(value.slice(position, start)));
+      const button = document.createElement("button");
+      const content = document.createElement("span");
+      button.type = "button";
+      button.className = "spoiler";
+      button.textContent = "Reveal spoiler";
+      content.textContent = spoilers[Number(value.slice(start + marker.length, end))];
+      content.hidden = true;
+      button.addEventListener("click", () => {
+        content.hidden = !content.hidden;
+        button.firstChild.textContent = content.hidden ? "Reveal spoiler" : "Hide spoiler: ";
+        button.setAttribute("aria-expanded", String(!content.hidden));
+      });
+      button.setAttribute("aria-expanded", "false");
+      button.append(content);
+      target.append(button);
+      position = end + marker.length;
+    }
+    target.append(document.createTextNode(value.slice(position)));
+  }
+
+  renderEmphasis(container, protectedText, appendPlain);
+}
+
 function profileName(uid) {
   return profileCache.get(uid)?.username ?? "Member";
+}
+
+function profileLabel(uid) {
+  const profile = profileCache.get(uid);
+  const name = profile?.displayName ? `${profile.displayName} (@${profile.username})` : `@${profileName(uid)}`;
+  return profile?.customStatus ? `${name} — ${profile.customStatus}` : name;
+}
+
+function applyProfile(profile) {
+  currentProfile = profile;
+  profileCache.set(currentUser.uid, profile);
+  currentUserLabel.textContent = profileLabel(currentUser.uid);
+  document.documentElement.dataset.theme = profile.darkMode ? "dark" : "light";
 }
 
 function conversationTitle(conversation) {
   if (conversation.type === "room") return `# ${conversation.name}`;
   const otherUserId = conversation.members.find((memberId) => memberId !== currentUser.uid);
-  return `@${profileName(otherUserId)}`;
+  return profileLabel(otherUserId);
+}
+
+function roomOwners(room) {
+  return room.owners ?? [room.createdBy];
+}
+
+function roomAdmins(room) {
+  return room.admins ?? [];
+}
+
+function canManageRoom(room, permission) {
+  return roomOwners(room).includes(currentUser.uid)
+    || (roomAdmins(room).includes(currentUser.uid) && room.adminPermissions?.[permission] === true);
+}
+
+function updateConversationView() {
+  const isRoom = activeConversation?.type === "room";
+  muteConversationButton.hidden = !activeConversation;
+  muteConversationButton.disabled = !activeConversation || !notificationSettingsLoaded || updatingMute;
+  const muted = activeConversation ? mutedConversations.has(activeConversation.id) : false;
+  muteConversationButton.textContent = muted ? "Unmute notifications" : "Mute notifications";
+  muteConversationButton.setAttribute("aria-pressed", String(muted));
+  document.querySelector("#open-room-settings").hidden = !isRoom;
+  document.querySelector("#leave-room").hidden = !isRoom;
+  document.querySelector("#conversation-description").textContent = isRoom
+    ? activeConversation.description ?? "" : "";
+  if (activeConversation) {
+    document.querySelector("#conversation-title").textContent = conversationTitle(activeConversation);
+  }
+}
+
+function closeConversation(message) {
+  messageUnsubscribe?.();
+  messageUnsubscribe = null;
+  activeConversation = null;
+  activeMessages = [];
+  replyToMessageId = null;
+  messagesList.replaceChildren();
+  document.querySelector("#empty-state").hidden = false;
+  document.querySelector("#conversation-view").hidden = true;
+  if (roomSettingsDialog.open) roomSettingsDialog.close();
+  syncExtraProfiles();
+  updateConversationView();
+  renderConversations();
+  if (message) setStatus(message);
 }
 
 function clearSessionListeners() {
   messageUnsubscribe?.();
   notificationUnsubscribe?.();
+  unreadNotificationUnsubscribe?.();
+  notificationSettingsUnsubscribe?.();
+  profileUnsubscribe?.();
+  discoveryUnsubscribe?.();
   conversationUnsubscribers.forEach((unsubscribe) => unsubscribe());
+  extraProfileUnsubscribers.forEach((unsubscribe) => unsubscribe());
+  extraProfileUnsubscribers.clear();
+  listedProfileIds.clear();
+  pendingProfiles.clear();
   messageUnsubscribe = null;
   notificationUnsubscribe = null;
+  unreadNotificationUnsubscribe = null;
+  notificationSettingsUnsubscribe = null;
+  profileUnsubscribe = null;
+  discoveryUnsubscribe = null;
+  discoveredRooms = [];
   conversationUnsubscribers = [];
 }
 
@@ -140,10 +324,23 @@ function resetSessionView() {
   activeUid = null;
   currentUser = null;
   currentProfile = null;
+  document.documentElement.dataset.theme = "light";
+  if (settingsDialog.open) settingsDialog.close();
+  if (roomSettingsDialog.open) roomSettingsDialog.close();
+  if (discoverDialog.open) discoverDialog.close();
+  passwordForm.reset();
+  imageUrlInput.value = "";
   activeConversation = null;
   activeMessages = [];
   replyToMessageId = null;
   notificationItems = [];
+  unreadNotificationItems = [];
+  notificationSettingsLoaded = false;
+  unreadNotificationsLoaded = false;
+  markingAllRead = false;
+  updatingMute = false;
+  mutedConversations.clear();
+  notificationStatus.textContent = "";
   firstNotificationSnapshot = true;
   profileCache.clear();
   pendingProfiles.clear();
@@ -164,6 +361,7 @@ function resetSessionView() {
   currentUserLabel.textContent = "";
   document.querySelector("#toggle-notifications").setAttribute("aria-expanded", "false");
   messagesList.replaceChildren();
+  updateConversationView();
   renderConversations();
   renderNotifications();
 }
@@ -182,25 +380,88 @@ async function activateUser(user) {
       throw new Error("This account has no chat profile. Sign out and create the account again.");
     }
 
-    currentProfile = profileSnapshot.data();
+    applyProfile(profileSnapshot.data());
     authPanel.hidden = true;
     chatApp.hidden = false;
-    currentUserLabel.textContent = `@${currentProfile.username}`;
     setStatus("Loading chat…");
 
     const profiles = await getDocs(query(collection(db, "users"), limit(500)));
     if (generation !== sessionGeneration) return;
-    profiles.forEach((profile) => profileCache.set(profile.id, profile.data()));
+    profiles.forEach((profile) => {
+      listedProfileIds.add(profile.id);
+      profileCache.set(profile.id, profile.data());
+    });
     profileCache.set(user.uid, currentProfile);
 
+    profileUnsubscribe = onSnapshot(query(collection(db, "users"), limit(500)), (snapshot) => {
+      if (generation !== sessionGeneration) return;
+      listedProfileIds.clear();
+      snapshot.forEach((profile) => {
+        listedProfileIds.add(profile.id);
+        profileCache.set(profile.id, profile.data());
+        if (profile.id === currentUser?.uid) applyProfile(profile.data());
+      });
+      syncExtraProfiles();
+      refreshProfileViews();
+    }, (error) => {
+      if (generation !== sessionGeneration) return;
+      console.error("Could not update profiles:", error);
+      setStatus(`Could not update profiles. ${readableError(error)}`);
+    });
     subscribeToConversations();
-    subscribeToNotifications();
+    subscribeToNotificationSettings(user.uid);
+    syncExtraProfiles();
     setStatus("Connected");
   } catch (error) {
     if (generation !== sessionGeneration) return;
     console.error("Could not initialize the chat session:", error);
     setAuthStatus(readableError(error));
     await signOut(auth);
+  }
+}
+
+function refreshProfileViews() {
+  if (!currentUser) return;
+  renderConversations();
+  if (activeConversation) {
+    updateConversationView();
+    renderMessages({ preserveScroll: true });
+    if (roomSettingsDialog.open && activeConversation.type === "room") renderRoomSettings();
+  }
+}
+
+function syncExtraProfiles() {
+  if (!currentUser) return;
+  const generation = sessionGeneration;
+  const needed = new Set([
+    currentUser.uid,
+    ...conversationLists.direct.flatMap((conversation) => conversation.members),
+    ...(activeConversation?.members ?? []),
+    ...activeMessages.map((message) => message.senderId)
+  ]);
+  for (const [uid, unsubscribe] of extraProfileUnsubscribers) {
+    if (!needed.has(uid) || listedProfileIds.has(uid)) {
+      unsubscribe();
+      extraProfileUnsubscribers.delete(uid);
+    }
+  }
+  for (const uid of needed) {
+    if (listedProfileIds.has(uid) || extraProfileUnsubscribers.has(uid)) continue;
+    const unsubscribe = onSnapshot(doc(db, "users", uid), (snapshot) => {
+      if (generation !== sessionGeneration) return;
+      if (snapshot.exists()) {
+        profileCache.set(uid, snapshot.data());
+        if (uid === currentUser?.uid) applyProfile(snapshot.data());
+      } else {
+        profileCache.delete(uid);
+      }
+      refreshProfileViews();
+    }, (error) => {
+      if (generation !== sessionGeneration) return;
+      console.error("Could not load a conversation profile:", error);
+      setStatus(`Could not load a conversation profile. ${readableError(error)}`);
+    });
+    extraProfileUnsubscribers.set(uid, unsubscribe);
   }
 }
 
@@ -215,8 +476,8 @@ function loadMissingProfiles(userIds) {
         renderConversations();
         renderNotifications();
         if (activeConversation) {
-          document.querySelector("#conversation-title").textContent = conversationTitle(activeConversation);
-          renderMessages();
+          updateConversationView();
+          renderMessages({ preserveScroll: true });
         }
       })
       .catch((error) => console.error("Could not load profile:", error))
@@ -228,7 +489,10 @@ function loadMissingProfiles(userIds) {
 }
 
 function subscribeToList(key, listQuery) {
+  const generation = sessionGeneration;
   const unsubscribe = onSnapshot(listQuery, (snapshot) => {
+    if (generation !== sessionGeneration) return;
+    const previous = conversationLists[key];
     conversationLists[key] = snapshot.docs.map((item) => {
       const conversation = { id: item.id, ...item.data() };
       conversationCache.set(item.id, conversation);
@@ -238,9 +502,21 @@ function subscribeToList(key, listQuery) {
       }
       return conversation;
     });
+    if (activeConversation) {
+      const updated = conversationLists[key].find((item) => item.id === activeConversation.id);
+      if (updated) {
+        activeConversation = updated;
+        updateConversationView();
+        if (roomSettingsDialog.open && updated.type === "room") renderRoomSettings();
+      } else if (previous.some((item) => item.id === activeConversation.id)) {
+        closeConversation("You are no longer a member of this conversation.");
+      }
+    }
+    syncExtraProfiles();
     loadMissingProfiles(conversationLists[key].flatMap((conversation) => conversation.members));
     renderConversations();
   }, (error) => {
+    if (generation !== sessionGeneration) return;
     console.error(`Could not load ${key} conversations:`, error);
     setStatus(`Could not load ${key} conversations. ${readableError(error)}`);
   });
@@ -252,7 +528,8 @@ function subscribeToConversations() {
   subscribeToList("public", query(
     allConversations,
     where("type", "==", "room"),
-    where("visibility", "==", "public")
+    where("visibility", "==", "public"),
+    where("members", "array-contains", currentUser.uid)
   ));
   subscribeToList("private", query(
     allConversations,
@@ -299,11 +576,12 @@ function renderReplyPreview() {
     replyPreview.hidden = true;
     return;
   }
-  replyPreviewText.textContent = `Replying to @${profileName(replyTarget.senderId)}: ${replyTarget.text}`;
+  replyPreviewText.textContent = `Replying to ${profileLabel(replyTarget.senderId)}: ${hideSpoilers(replyTarget.text)}`;
   replyPreview.hidden = false;
 }
 
-function renderMessages() {
+function renderMessages({ preserveScroll = false } = {}) {
+  const scrollTop = messagesList.scrollTop;
   messagesList.replaceChildren();
   const byId = new Map(activeMessages.map((message) => [message.id, message]));
 
@@ -318,7 +596,18 @@ function renderMessages() {
     const reply = message.replyTo ? byId.get(message.replyTo) : null;
 
     heading.className = "message-heading";
-    name.textContent = `@${profileName(message.senderId)}`;
+    const photoUrl = profileCache.get(message.senderId)?.photoUrl;
+    if (photoUrl && validImageUrl(photoUrl)) {
+      const avatar = document.createElement("img");
+      avatar.className = "avatar";
+      avatar.alt = "";
+      avatar.referrerPolicy = "no-referrer";
+      avatar.loading = "lazy";
+      avatar.src = photoUrl;
+      avatar.addEventListener("error", () => avatar.remove());
+      heading.append(avatar);
+    }
+    name.textContent = profileLabel(message.senderId);
     heading.append(name);
     if (message.createdAt) {
       time.dateTime = message.createdAt.toDate().toISOString();
@@ -333,13 +622,13 @@ function renderMessages() {
       const quote = document.createElement("blockquote");
       quote.className = "reply-quote";
       quote.textContent = reply
-        ? `@${profileName(reply.senderId)}: ${reply.text}`
+        ? `${profileLabel(reply.senderId)}: ${hideSpoilers(reply.text)}`
         : "Original message is no longer available.";
       item.append(quote);
     }
 
     text.className = "message-text";
-    text.textContent = message.text;
+    renderFormattedText(text, message.text);
     actions.className = "message-actions";
     replyButton.type = "button";
     replyButton.textContent = "Reply";
@@ -366,11 +655,24 @@ function renderMessages() {
       actions.append(deleteButton);
     }
 
-    item.append(heading, text, actions);
+    item.append(heading, text);
+    if (message.imageUrl && validImageUrl(message.imageUrl)) {
+      const image = document.createElement("img");
+      image.className = "message-image";
+      image.alt = "Image shared in chat";
+      image.referrerPolicy = "no-referrer";
+      image.loading = "lazy";
+      image.src = message.imageUrl;
+      image.addEventListener("error", () => {
+        image.alt = "Could not load the shared image.";
+      });
+      item.append(image);
+    }
+    item.append(actions);
     messagesList.append(item);
   }
 
-  messagesList.scrollTop = messagesList.scrollHeight;
+  messagesList.scrollTop = preserveScroll ? scrollTop : messagesList.scrollHeight;
   renderReplyPreview();
 }
 
@@ -393,6 +695,8 @@ async function openConversation(conversation) {
         console.error("Could not join public room:", error);
       }
       if (generation !== sessionGeneration || opening !== conversationGeneration) return;
+    } else if (!conversation.members.includes(currentUser.uid)) {
+      throw new Error("Join this room before opening it.");
     }
 
     messageUnsubscribe?.();
@@ -401,7 +705,8 @@ async function openConversation(conversation) {
     replyToMessageId = null;
     document.querySelector("#empty-state").hidden = true;
     document.querySelector("#conversation-view").hidden = false;
-    document.querySelector("#conversation-title").textContent = conversationTitle(conversation);
+    updateConversationView();
+    syncExtraProfiles();
     renderConversations();
     renderMessages();
     setStatus("Loading messages…");
@@ -415,6 +720,7 @@ async function openConversation(conversation) {
       if (generation !== sessionGeneration || opening !== conversationGeneration
         || activeConversation?.id !== conversation.id) return;
       activeMessages = snapshot.docs.reverse().map((item) => ({ id: item.id, ...item.data() }));
+      syncExtraProfiles();
       loadMissingProfiles(activeMessages.map((message) => message.senderId));
       renderMessages();
       const viewingOnly = activeConversation.type === "room"
@@ -426,6 +732,10 @@ async function openConversation(conversation) {
     }, (error) => {
       if (generation !== sessionGeneration || opening !== conversationGeneration) return;
       console.error("Could not load messages:", error);
+      if (error.code === "permission-denied" && activeConversation?.id === conversation.id) {
+        closeConversation("You no longer have access to this conversation.");
+        return;
+      }
       setStatus(`Could not load messages. ${readableError(error)}`);
     });
   } catch (error) {
@@ -435,9 +745,34 @@ async function openConversation(conversation) {
   }
 }
 
+function subscribeToNotificationSettings(uid) {
+  notificationSettingsUnsubscribe = onSnapshot(
+    collection(db, "users", uid, "notificationSettings"),
+    (snapshot) => {
+      mutedConversations.clear();
+      snapshot.forEach((setting) => {
+        if (setting.data().muted === true) mutedConversations.add(setting.id);
+      });
+      notificationSettingsLoaded = true;
+      if (!notificationUnsubscribe) subscribeToNotifications();
+      updateConversationView();
+      renderNotifications();
+    },
+    (error) => {
+      console.error("Could not load notification settings:", error);
+      notificationSettingsLoaded = false;
+      updateConversationView();
+      renderNotifications();
+      notificationStatus.textContent = `Could not load notification settings. ${readableError(error)}`;
+      setStatus(`Could not load notification settings. ${readableError(error)}`);
+    }
+  );
+}
+
 function subscribeToNotifications() {
+  const notifications = collection(db, "users", currentUser.uid, "notifications");
   const recentNotifications = query(
-    collection(db, "users", currentUser.uid, "notifications"),
+    notifications,
     orderBy("createdAt", "desc"),
     limit(50)
   );
@@ -445,8 +780,10 @@ function subscribeToNotifications() {
     const nextNotifications = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
     if (!firstNotificationSnapshot) {
       for (const notification of nextNotifications) {
-        if (!notificationItems.some((previous) => previous.id === notification.id) && !notification.read) {
-          setStatus(`New message from @${notification.senderName}: ${notification.text}`);
+        if (!notificationItems.some((previous) => previous.id === notification.id)
+          && notificationSettingsLoaded && !notification.read
+          && !mutedConversations.has(notification.conversationId)) {
+          setStatus(`New message from @${notification.senderName}: ${hideSpoilers(notification.text)}`);
         }
       }
     }
@@ -457,27 +794,42 @@ function subscribeToNotifications() {
     console.error("Could not load notifications:", error);
     setStatus(`Could not load notifications. ${readableError(error)}`);
   });
+  unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)), (snapshot) => {
+    unreadNotificationItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    unreadNotificationsLoaded = true;
+    renderNotifications();
+  }, (error) => {
+    console.error("Could not load unread notifications:", error);
+    unreadNotificationsLoaded = false;
+    notificationCount.textContent = "?";
+    markAllReadButton.disabled = true;
+    notificationStatus.textContent = `Could not load unread notifications. ${readableError(error)}`;
+  });
 }
 
 function renderNotifications() {
-  const unreadCount = notificationItems.filter((item) => !item.read).length;
-  notificationCount.textContent = String(unreadCount);
+  const unreadCount = unreadNotificationItems.filter((item) => !mutedConversations.has(item.conversationId)).length;
+  notificationCount.textContent = unreadNotificationsLoaded && notificationSettingsLoaded ? String(unreadCount) : "?";
+  markAllReadButton.disabled = markingAllRead || !notificationSettingsLoaded
+    || !unreadNotificationsLoaded || !unreadNotificationItems.length;
   notificationList.replaceChildren();
 
-  if (notificationItems.length === 0) {
+  const visibleNotifications = notificationSettingsLoaded
+    ? notificationItems.filter((item) => !mutedConversations.has(item.conversationId)) : [];
+  if (visibleNotifications.length === 0) {
     const empty = document.createElement("li");
-    empty.textContent = "No recent activity.";
+    empty.textContent = "No recent unmuted activity.";
     notificationList.append(empty);
     return;
   }
 
-  for (const notification of notificationItems) {
+  for (const notification of visibleNotifications) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     const conversation = conversationCache.get(notification.conversationId);
     button.type = "button";
     button.classList.toggle("unread", !notification.read);
-    button.textContent = `${notification.senderName} in ${conversation ? conversationTitle(conversation) : "a conversation"}: ${notification.text}`;
+    button.textContent = `${notification.senderName} in ${conversation ? conversationTitle(conversation) : "a conversation"}: ${hideSpoilers(notification.text)}`;
     button.addEventListener("click", async () => {
       try {
         await updateDoc(doc(db, "users", currentUser.uid, "notifications", notification.id), {
@@ -513,6 +865,226 @@ async function findUser(username) {
   if (!userSnapshot.exists()) return null;
   profileCache.set(userSnapshot.id, userSnapshot.data());
   return { uid: userSnapshot.id, ...userSnapshot.data() };
+}
+
+async function changeRoom(roomId, makeChanges) {
+  const uid = currentUser?.uid;
+  if (!uid) throw new Error("Sign in to change this room.");
+  const reference = doc(db, "conversations", roomId);
+  const updated = await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(reference);
+    if (currentUser?.uid !== uid) throw new Error("Your session changed. Please try again.");
+    if (!snapshot.exists()) throw new Error("This room no longer exists.");
+    const room = { id: roomId, ...snapshot.data() };
+    const changes = makeChanges(room);
+    transaction.update(reference, changes);
+    return { ...room, ...changes };
+  });
+  if (currentUser?.uid !== uid) throw new Error("Your session changed. Please sign in again.");
+  conversationCache.set(roomId, updated);
+  if (activeConversation?.id === roomId) {
+    if (!updated.members.includes(currentUser?.uid)) {
+      closeConversation("You left the room.");
+    } else {
+      activeConversation = updated;
+      updateConversationView();
+      if (roomSettingsDialog.open) renderRoomSettings();
+    }
+  }
+  return updated;
+}
+
+function renderPublicRooms() {
+  publicRoomList.replaceChildren();
+  const search = discoverSearch.value.trim().toLowerCase();
+  const rooms = discoveredRooms
+    .filter((room) => `${room.name} ${room.description ?? ""}`.toLowerCase().includes(search))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (!rooms.length) {
+    const item = document.createElement("li");
+    item.textContent = "No public rooms found.";
+    publicRoomList.append(item);
+    return;
+  }
+
+  for (const room of rooms) {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    const details = document.createElement("p");
+    const button = document.createElement("button");
+    title.textContent = room.name;
+    details.textContent = `${room.description || "No description."} — ${room.members.length} ${room.members.length === 1 ? "member" : "members"}`;
+    button.type = "button";
+    const joined = room.members.includes(currentUser.uid);
+    const removed = (room.removedMembers ?? []).includes(currentUser.uid);
+    const requested = (room.joinRequests ?? []).includes(currentUser.uid);
+    button.textContent = joined ? "Joined" : requested ? "Request pending" : removed ? "Request to rejoin" : "Join";
+    button.disabled = joined || requested;
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      discoverStatus.textContent = "";
+      try {
+        const updated = await changeRoom(room.id, (latest) => {
+          if (latest.visibility !== "public") throw new Error("This room is no longer public.");
+          if (latest.members.includes(currentUser.uid)) throw new Error("You already joined this room.");
+          if ((latest.removedMembers ?? []).includes(currentUser.uid)) {
+            if ((latest.joinRequests ?? []).includes(currentUser.uid)) {
+              throw new Error("Your request is already pending.");
+            }
+            return { joinRequests: [...(latest.joinRequests ?? []), currentUser.uid] };
+          }
+          if (latest.members.length >= 50) throw new Error("This room is full.");
+          return { members: [...latest.members, currentUser.uid] };
+        });
+        if (updated.members.includes(currentUser.uid)) {
+          discoverDialog.close();
+          await openConversation(updated);
+        } else {
+          discoverStatus.textContent = "Rejoin request sent to the room's owners and admins.";
+        }
+      } catch (error) {
+        console.error("Could not join or request to rejoin:", error);
+        discoverStatus.textContent = readableError(error);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    item.append(title, details, button);
+    publicRoomList.append(item);
+  }
+}
+
+function roomRole(room, uid) {
+  return roomOwners(room).includes(uid) ? "owner" : roomAdmins(room).includes(uid) ? "admin" : "member";
+}
+
+function renderRoomSettings() {
+  const room = activeConversation;
+  if (!room || room.type !== "room") return;
+  const owner = roomOwners(room).includes(currentUser.uid);
+  const rename = canManageRoom(room, "rename");
+  const editDescription = canManageRoom(room, "editDescription");
+  const addMembers = canManageRoom(room, "addMembers");
+  document.querySelector("#room-details-name").disabled = !rename;
+  document.querySelector("#room-details-description").disabled = !editDescription;
+  document.querySelector("#save-room-details").hidden = !rename && !editDescription;
+  roomAddForm.hidden = !addMembers;
+  roomPermissionsForm.hidden = !owner;
+  document.querySelector("#room-requests-section").hidden = !addMembers || room.visibility !== "public";
+
+  const list = document.querySelector("#room-members");
+  list.replaceChildren();
+  for (const uid of room.members) {
+    const item = document.createElement("li");
+    const role = roomRole(room, uid);
+    const label = document.createElement("span");
+    label.textContent = `${profileLabel(uid)} — ${role}`;
+    item.append(label);
+    if (owner || (role !== "owner" && canManageRoom(room, "manageAdmins"))) {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", `Role for ${profileLabel(uid)}`);
+      for (const optionRole of owner ? ["member", "admin", "owner"] : ["member", "admin"]) {
+        const option = document.createElement("option");
+        option.value = optionRole;
+        option.textContent = optionRole;
+        select.append(option);
+      }
+      select.value = role;
+      select.addEventListener("change", async () => {
+        const targetRole = select.value;
+        select.disabled = true;
+        try {
+          await changeRoom(room.id, (latest) => {
+            if (!latest.members.includes(uid)) throw new Error("That person is no longer a member.");
+            const latestRole = roomRole(latest, uid);
+            const isOwner = roomOwners(latest).includes(currentUser.uid);
+            if (!isOwner && (!canManageRoom(latest, "manageAdmins")
+              || latestRole === "owner" || targetRole === "owner")) {
+              throw new Error("You cannot change that role.");
+            }
+            const nextOwners = roomOwners(latest).filter((id) => id !== uid);
+            const nextAdmins = roomAdmins(latest).filter((id) => id !== uid);
+            if (targetRole === "owner") nextOwners.push(uid);
+            if (targetRole === "admin") nextAdmins.push(uid);
+            if (!nextOwners.length) throw new Error("A room must always have at least one owner.");
+            return isOwner ? { owners: nextOwners, admins: nextAdmins } : { admins: nextAdmins };
+          });
+          roomSettingsStatus.textContent = "Role updated.";
+        } catch (error) {
+          console.error("Could not change role:", error);
+          roomSettingsStatus.textContent = readableError(error);
+          renderRoomSettings();
+        }
+      });
+      item.append(select);
+    }
+    if (uid !== currentUser.uid && role === "member" && canManageRoom(room, "removeMembers")) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(`Remove ${profileLabel(uid)} from this room?`)) return;
+        remove.disabled = true;
+        try {
+          await changeRoom(room.id, (latest) => {
+            if (!latest.members.includes(uid)) throw new Error("That person is no longer a member.");
+            if (roomRole(latest, uid) !== "member") throw new Error("Demote this person before removing them.");
+            const changes = { members: latest.members.filter((id) => id !== uid) };
+            if (latest.visibility === "public") changes.removedMembers = [...(latest.removedMembers ?? []), uid];
+            return changes;
+          });
+          roomSettingsStatus.textContent = "Member removed.";
+        } catch (error) {
+          console.error("Could not remove member:", error);
+          roomSettingsStatus.textContent = readableError(error);
+          remove.disabled = false;
+        }
+      });
+      item.append(remove);
+    }
+    list.append(item);
+  }
+
+  const requests = document.querySelector("#room-requests");
+  requests.replaceChildren();
+  for (const uid of room.joinRequests ?? []) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = profileLabel(uid);
+    item.append(label);
+    for (const approve of [true, false]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = approve ? "Approve" : "Deny";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await changeRoom(room.id, (latest) => {
+            if (!(latest.joinRequests ?? []).includes(uid)) throw new Error("That request is no longer pending.");
+            const changes = { joinRequests: latest.joinRequests.filter((id) => id !== uid) };
+            if (approve) {
+              if (latest.members.length >= 50) throw new Error("This room is full.");
+              changes.members = [...latest.members, uid];
+              changes.removedMembers = (latest.removedMembers ?? []).filter((id) => id !== uid);
+            }
+            return changes;
+          });
+          roomSettingsStatus.textContent = approve ? "Rejoin request approved." : "Rejoin request denied.";
+        } catch (error) {
+          console.error("Could not review rejoin request:", error);
+          roomSettingsStatus.textContent = readableError(error);
+          button.disabled = false;
+        }
+      });
+      item.append(button);
+    }
+    requests.append(item);
+  }
+  if (!(room.joinRequests ?? []).length) {
+    const item = document.createElement("li");
+    item.textContent = "No pending requests.";
+    requests.append(item);
+  }
 }
 
 authForm.addEventListener("submit", async (event) => {
@@ -617,9 +1189,322 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   }
 });
 
+document.querySelector("#open-settings").addEventListener("click", () => {
+  settingsUsername.value = currentProfile.username;
+  settingsDisplayName.value = currentProfile.displayName ?? "";
+  settingsCustomStatus.value = currentProfile.customStatus ?? "";
+  settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
+  settingsDarkMode.checked = currentProfile.darkMode ?? false;
+  profileStatus.textContent = "";
+  passwordStatus.textContent = "";
+  passwordForm.reset();
+  settingsDialog.showModal();
+});
+
+document.querySelector("#close-settings").addEventListener("click", () => settingsDialog.close());
+settingsDialog.addEventListener("close", () => passwordForm.reset());
+
+profileForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const username = normalizeUsername(settingsUsername.value);
+  const displayName = settingsDisplayName.value.trim();
+  const customStatus = settingsCustomStatus.value.trim();
+  const photoUrl = settingsPhotoUrl.value.trim();
+  const darkMode = settingsDarkMode.checked;
+  if (!validUsername(username)) {
+    profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
+    return;
+  }
+  if (displayName.length > 40 || customStatus.length > 100 || (photoUrl && !validImageUrl(photoUrl))) {
+    profileStatus.textContent = "Use a display name up to 40 characters, a status up to 100 characters, and a valid HTTPS picture link.";
+    return;
+  }
+
+  const saveButton = profileForm.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  profileStatus.textContent = "Saving…";
+  try {
+    const uid = currentUser.uid;
+    const userRef = doc(db, "users", uid);
+    const updatedProfile = await runTransaction(db, async (transaction) => {
+      const userSnapshot = await transaction.get(userRef);
+      if (!userSnapshot.exists()) throw new Error("Your chat profile was not found.");
+      const previousProfile = userSnapshot.data();
+      if (username !== previousProfile.username) {
+        const newNameRef = doc(db, "usernames", username);
+        const newNameSnapshot = await transaction.get(newNameRef);
+        if (newNameSnapshot.exists()) throw new Error("That username is already taken. Choose another one.");
+        transaction.set(newNameRef, { uid });
+        transaction.delete(doc(db, "usernames", previousProfile.username));
+      }
+      const changes = { username, displayName, customStatus, photoUrl, darkMode };
+      transaction.update(userRef, changes);
+      return { ...previousProfile, ...changes };
+    });
+    if (currentUser?.uid === uid) {
+      applyProfile(updatedProfile);
+      renderConversations();
+      if (activeConversation) renderMessages({ preserveScroll: true });
+      profileStatus.textContent = "Profile saved.";
+    }
+  } catch (error) {
+    console.error("Could not save profile:", error);
+    profileStatus.textContent = readableError(error);
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+
+passwordForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const oldPasscode = document.querySelector("#current-passcode").value;
+  const newPasscode = document.querySelector("#new-passcode").value;
+  if (newPasscode.length < 10 || newPasscode.length > 128) {
+    passwordStatus.textContent = "Choose a passcode with 10–128 characters.";
+    return;
+  }
+  const saveButton = passwordForm.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  passwordStatus.textContent = "Changing passcode…";
+  try {
+    const user = currentUser;
+    if (!user?.email) throw new Error("This account has no email address.");
+    const credential = EmailAuthProvider.credential(user.email, oldPasscode);
+    await reauthenticateWithCredential(user, credential);
+    if (currentUser !== user || auth.currentUser !== user) {
+      throw new Error("Your session changed. Please sign in again.");
+    }
+    await updatePassword(user, newPasscode);
+    passwordForm.reset();
+    passwordStatus.textContent = "Passcode changed.";
+  } catch (error) {
+    console.error("Could not change passcode:", error);
+    passwordStatus.textContent = readableError(error);
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+
 document.querySelector("#toggle-notifications").addEventListener("click", (event) => {
   notificationsPanel.hidden = !notificationsPanel.hidden;
   event.currentTarget.setAttribute("aria-expanded", String(!notificationsPanel.hidden));
+});
+
+markAllReadButton.addEventListener("click", async () => {
+  if (!currentUser || markingAllRead) return;
+  const uid = currentUser.uid;
+  markingAllRead = true;
+  notificationStatus.textContent = "Marking notifications as read…";
+  renderNotifications();
+  try {
+    const unread = await getDocsFromServer(query(
+      collection(db, "users", uid, "notifications"), where("read", "==", false)
+    ));
+    let updated = 0;
+    for (let offset = 0; offset < unread.docs.length; offset += 400) {
+      if (currentUser?.uid !== uid) throw new Error("Your session changed. Please sign in again.");
+      const batch = writeBatch(db);
+      const chunk = unread.docs.slice(offset, offset + 400);
+      chunk.forEach((item) => batch.update(item.ref, { read: true }));
+      await batch.commit();
+      updated += chunk.length;
+    }
+    if (currentUser?.uid === uid) notificationStatus.textContent = `Marked ${updated} notifications as read.`;
+  } catch (error) {
+    console.error("Could not mark all notifications as read:", error);
+    if (currentUser?.uid === uid) {
+      notificationStatus.textContent = `Some notifications may still be unread. ${readableError(error)}`;
+    }
+  } finally {
+    markingAllRead = false;
+    renderNotifications();
+  }
+});
+
+muteConversationButton.addEventListener("click", async () => {
+  if (!currentUser || !activeConversation || !notificationSettingsLoaded || updatingMute) return;
+  const uid = currentUser.uid;
+  const conversationId = activeConversation.id;
+  const muted = mutedConversations.has(conversationId);
+  updatingMute = true;
+  updateConversationView();
+  try {
+    const reference = doc(db, "users", uid, "notificationSettings", conversationId);
+    if (muted) await deleteDoc(reference);
+    else await setDoc(reference, { muted: true });
+    if (currentUser?.uid === uid) setStatus(muted ? "Notifications unmuted." : "Notifications muted.");
+  } catch (error) {
+    console.error("Could not change notification settings:", error);
+    if (currentUser?.uid === uid) setStatus(`Could not change notification settings. ${readableError(error)}`);
+  } finally {
+    updatingMute = false;
+    updateConversationView();
+  }
+});
+
+document.querySelector("#find-public-rooms").addEventListener("click", () => {
+  discoverSearch.value = "";
+  discoverStatus.textContent = "Loading public rooms…";
+  discoveredRooms = [];
+  renderPublicRooms();
+  discoverDialog.showModal();
+  discoveryUnsubscribe = onSnapshot(query(
+    collection(db, "conversations"),
+    where("type", "==", "room"),
+    where("visibility", "==", "public")
+  ), (snapshot) => {
+    discoveredRooms = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    if (discoverStatus.textContent === "Loading public rooms…") discoverStatus.textContent = "";
+    renderPublicRooms();
+  }, (error) => {
+    console.error("Could not find public rooms:", error);
+    discoverStatus.textContent = `Could not find public rooms. ${readableError(error)}`;
+  });
+});
+discoverSearch.addEventListener("input", renderPublicRooms);
+document.querySelector("#close-discover").addEventListener("click", () => discoverDialog.close());
+discoverDialog.addEventListener("close", () => {
+  discoveryUnsubscribe?.();
+  discoveryUnsubscribe = null;
+  discoveredRooms = [];
+});
+
+document.querySelector("#open-room-settings").addEventListener("click", async () => {
+  const room = activeConversation;
+  if (!room || room.type !== "room") return;
+  document.querySelector("#room-details-name").value = room.name;
+  document.querySelector("#room-details-description").value = room.description ?? "";
+  roomDetailsInitial = { name: room.name, description: room.description ?? "" };
+  document.querySelector("#room-add-username").value = "";
+  roomPermissionsInitial = {};
+  document.querySelectorAll("[data-room-permission]").forEach((input) => {
+    input.checked = room.adminPermissions?.[input.dataset.roomPermission] ?? false;
+    roomPermissionsInitial[input.dataset.roomPermission] = input.checked;
+  });
+  roomSettingsStatus.textContent = "";
+  renderRoomSettings();
+  roomSettingsDialog.showModal();
+  try {
+    const ids = [...new Set([...room.members, ...(room.joinRequests ?? [])])];
+    await Promise.all(ids.filter((uid) => !profileCache.has(uid)).map(async (uid) => {
+      const profile = await getDoc(doc(db, "users", uid));
+      if (profile.exists()) profileCache.set(uid, profile.data());
+    }));
+    if (roomSettingsDialog.open && activeConversation?.id === room.id) renderRoomSettings();
+  } catch (error) {
+    console.error("Could not load room member profiles:", error);
+    roomSettingsStatus.textContent = `Could not load member names. ${readableError(error)}`;
+  }
+});
+document.querySelector("#close-room-settings").addEventListener("click", () => roomSettingsDialog.close());
+
+roomDetailsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeConversation || activeConversation.type !== "room") return;
+  const name = document.querySelector("#room-details-name").value.trim();
+  const description = document.querySelector("#room-details-description").value.trim();
+  if (!name || name.length > 50 || description.length > 300) {
+    roomSettingsStatus.textContent = "Use a room name up to 50 characters and a description up to 300 characters.";
+    return;
+  }
+  try {
+    await changeRoom(activeConversation.id, (room) => {
+      const changes = {};
+      if (canManageRoom(room, "rename") && name !== roomDetailsInitial.name) changes.name = name;
+      if (canManageRoom(room, "editDescription") && description !== roomDetailsInitial.description) {
+        changes.description = description;
+      }
+      if (!Object.keys(changes).length) throw new Error("There are no editable changes to save.");
+      return changes;
+    });
+    roomDetailsInitial = { name, description };
+    roomSettingsStatus.textContent = "Room details saved.";
+  } catch (error) {
+    console.error("Could not save room details:", error);
+    roomSettingsStatus.textContent = readableError(error);
+  }
+});
+
+roomAddForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeConversation || activeConversation.type !== "room") return;
+  const roomId = activeConversation.id;
+  const username = normalizeUsername(document.querySelector("#room-add-username").value);
+  if (!validUsername(username)) {
+    roomSettingsStatus.textContent = "Enter a valid username.";
+    return;
+  }
+  try {
+    const user = await findUser(username);
+    if (!user) throw new Error(`No account found for @${username}.`);
+    await changeRoom(roomId, (room) => {
+      if (!canManageRoom(room, "addMembers")) throw new Error("You cannot add members.");
+      if (room.members.includes(user.uid)) throw new Error("That person is already a member.");
+      if ((room.removedMembers ?? []).includes(user.uid)) {
+        throw new Error("That person must request to rejoin from Find public rooms.");
+      }
+      if (room.members.length >= 50) throw new Error("This room is full.");
+      return { members: [...room.members, user.uid] };
+    });
+    document.querySelector("#room-add-username").value = "";
+    roomSettingsStatus.textContent = "Member added.";
+  } catch (error) {
+    console.error("Could not add member:", error);
+    roomSettingsStatus.textContent = readableError(error);
+  }
+});
+
+roomPermissionsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeConversation || activeConversation.type !== "room") return;
+  const permissions = {};
+  document.querySelectorAll("[data-room-permission]").forEach((input) => {
+    permissions[input.dataset.roomPermission] = input.checked;
+  });
+  try {
+    await changeRoom(activeConversation.id, (room) => {
+      if (!roomOwners(room).includes(currentUser.uid)) throw new Error("Only an owner can change admin permissions.");
+      for (const [permission, initial] of Object.entries(roomPermissionsInitial)) {
+        if ((room.adminPermissions?.[permission] ?? false) !== initial) {
+          throw new Error("Admin permissions changed elsewhere. Reopen room settings and try again.");
+        }
+      }
+      return { adminPermissions: permissions };
+    });
+    roomPermissionsInitial = { ...permissions };
+    roomSettingsStatus.textContent = "Admin permissions saved.";
+  } catch (error) {
+    console.error("Could not save admin permissions:", error);
+    roomSettingsStatus.textContent = readableError(error);
+  }
+});
+
+document.querySelector("#leave-room").addEventListener("click", async () => {
+  const room = activeConversation;
+  if (!room || room.type !== "room") return;
+  if (roomOwners(room).includes(currentUser.uid) && roomOwners(room).length === 1) {
+    setStatus("Make another member an owner before you leave this room.");
+    return;
+  }
+  if (!window.confirm(`Leave ${room.name}?`)) return;
+  try {
+    await changeRoom(room.id, (latest) => {
+      if (!latest.members.includes(currentUser.uid)) throw new Error("You are no longer a member.");
+      const owners = roomOwners(latest);
+      if (owners.includes(currentUser.uid) && owners.length === 1) {
+        throw new Error("Make another member an owner before you leave this room.");
+      }
+      const changes = { members: latest.members.filter((uid) => uid !== currentUser.uid) };
+      if (owners.includes(currentUser.uid)) changes.owners = owners.filter((uid) => uid !== currentUser.uid);
+      if (roomAdmins(latest).includes(currentUser.uid)) {
+        changes.admins = roomAdmins(latest).filter((uid) => uid !== currentUser.uid);
+      }
+      return changes;
+    });
+  } catch (error) {
+    console.error("Could not leave room:", error);
+    setStatus(`Could not leave room. ${readableError(error)}`);
+  }
 });
 
 document.querySelector("#create-room").addEventListener("click", () => {
@@ -639,9 +1524,10 @@ document.querySelector("#cancel-room").addEventListener("click", () => roomDialo
 roomForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const name = roomNameInput.value.trim();
+  const description = roomDescriptionInput.value.trim();
   const visibility = roomVisibilityInput.value;
-  if (!name || name.length > 50) {
-    roomStatus.textContent = "Room names must be between 1 and 50 characters.";
+  if (!name || name.length > 50 || description.length > 300) {
+    roomStatus.textContent = "Use a room name up to 50 characters and a description up to 300 characters.";
     return;
   }
 
@@ -666,8 +1552,14 @@ roomForm.addEventListener("submit", async (event) => {
       type: "room",
       visibility,
       name,
+      description,
       createdBy: currentUser.uid,
       members: memberIds,
+      owners: [currentUser.uid],
+      admins: [],
+      adminPermissions: {},
+      removedMembers: [],
+      joinRequests: [],
       createdAt: serverTimestamp()
     });
     roomDialog.close();
@@ -676,8 +1568,14 @@ roomForm.addEventListener("submit", async (event) => {
       type: "room",
       visibility,
       name,
+      description,
       createdBy: currentUser.uid,
-      members: memberIds
+      members: memberIds,
+      owners: [currentUser.uid],
+      admins: [],
+      adminPermissions: {},
+      removedMembers: [],
+      joinRequests: []
     });
   } catch (error) {
     console.error("Could not create room:", error);
@@ -747,10 +1645,31 @@ document.querySelectorAll("[data-emoji]").forEach((button) => {
   });
 });
 
+document.querySelectorAll("[data-format]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const start = messageInput.selectionStart;
+    const end = messageInput.selectionEnd;
+    const marker = button.dataset.format;
+    const selected = messageInput.value.slice(start, end);
+    messageInput.setRangeText(`${marker}${selected}${marker}`, start, end, "end");
+    messageInput.focus();
+    messageInput.setSelectionRange(start + marker.length, start + marker.length + selected.length);
+  });
+});
+
 document.querySelector("#message-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const text = messageInput.value.trim();
-  if (!text || !activeConversation) return;
+  const imageUrl = imageUrlInput.value.trim();
+  const text = messageInput.value.trim() || (imageUrl ? "[Image]" : "");
+  if (!activeConversation) return;
+  if (!text) {
+    setStatus("Enter a message or an image link.");
+    return;
+  }
+  if (imageUrl && !validImageUrl(imageUrl)) {
+    setStatus("Enter a valid HTTPS image link.");
+    return;
+  }
   if (text.length > 500) {
     setStatus("Messages can be up to 500 characters.");
     return;
@@ -761,12 +1680,14 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
   try {
     const batch = writeBatch(db);
     const messageRef = doc(collection(db, "conversations", activeConversation.id, "messages"));
-    batch.set(messageRef, {
+    const message = {
       senderId: currentUser.uid,
       text,
       replyTo: replyToMessageId,
       createdAt: serverTimestamp()
-    });
+    };
+    if (imageUrl) message.imageUrl = imageUrl;
+    batch.set(messageRef, message);
 
     const recipients = [...new Set(activeConversation.members)]
       .filter((memberId) => memberId !== currentUser.uid);
@@ -785,6 +1706,7 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
 
     await batch.commit();
     messageInput.value = "";
+    imageUrlInput.value = "";
     replyToMessageId = null;
     renderReplyPreview();
     messageInput.focus();

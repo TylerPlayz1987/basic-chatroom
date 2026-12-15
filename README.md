@@ -2,45 +2,63 @@
 
 A small, real-time chat page that you can host on Firebase and embed in Google Sites.
 
-## Deploy and check the login fix
+## Deploy the latest updates
 
-The fix is in the code, but the live site will not use it until you deploy it.
-
-1. Open a terminal in the `basic-chatroom` folder containing the updated `app.js`.
-2. If the Firebase CLI is not installed, install it with:
-
-   ```sh
-   npm install -g firebase-tools
-   ```
-
-3. Sign in with a Google account that has access to the Firebase project:
+1. In the Firebase Console, confirm that **Authentication → Sign-in method →
+   Email/Password** is enabled and that a Firestore database exists.
+2. In a terminal in this folder, install the Firebase CLI if necessary
+   (`npm install -g firebase-tools`), then run `firebase login` using an account
+   with access to the project.
+3. Review `firestore.rules` and `firestore.indexes.json`: deploying replaces
+   the project's current rules and updates its indexes. Deploy the site, rules,
+   and indexes together:
 
    ```sh
-   firebase login
+   firebase deploy --only hosting,firestore --project basic-chatroom1987
    ```
 
-4. In the [Firebase Console](https://console.firebase.google.com/), select
-   `basic-chatroom1987`. Under **Build → Authentication → Sign-in method**,
-   make sure **Email/Password** is enabled. Under **Build → Firestore Database**,
-   make sure a database exists.
-5. Deploy the updated site:
+   If you use another project, replace the project ID with yours.
+4. Wait for any new Firestore indexes to finish building in the Firebase
+   Console. Open your Firebase Hosting URL, refresh, and follow the checklist
+   below. The latest updates use the deployed Firestore rules; no new Firebase
+   service or manual data migration is needed.
+5. Test sign-in, and create an account with an email, a unique username, and a
+   passcode of at least 10 characters. Sign out and sign back in to check both
+   flows.
 
-   ```sh
-   firebase deploy --only hosting --project basic-chatroom1987
-   ```
+Existing rooms need no manual data migration: their creator is treated as the
+initial owner, and admins start with no permissions until an owner grants them.
+Public room messages are available only after joining; the public room's
+metadata, including member IDs and rejoin requests, is readable by signed-in
+users. No additional Firebase service or paid plan is required.
 
-6. Open [the chatroom](https://basic-chatroom1987.web.app/) and refresh the
-   page. Try signing in, or create an account with an email, a unique username,
-   and a passcode of at least 10 characters. If you create an account, sign out
-   and sign back in to check both flows.
-7. If it still fails, note the message shown on the page and check the browser
-   console. A permissions error may mean the Firestore rules have not been
-   deployed. Review `firestore.rules` and `firestore.indexes.json` first, then
-   deploy them if they are the rules and indexes you want for this project:
+No Firebase Cloud Storage bucket or paid plan is needed: the app stores image
+links, not image files. Firebase's [Spark plan limits](https://firebase.google.com/pricing)
+still apply to Firestore and Hosting; exceeding a quota can interrupt service.
+Image hosting is separate, and the image host may impose its own limits or fees.
 
-   ```sh
-   firebase deploy --only firestore --project basic-chatroom1987
-   ```
+## Post-deployment test checklist
+
+Use two test accounts in separate browsers or an incognito window.
+
+- [ ] Sign in with both accounts and confirm existing rooms and DMs still open.
+- [ ] In **Settings**, save a custom status. Confirm the other account sees it
+      beside your name in a message or the DM title. Reload, then clear the status
+      and confirm it disappears.
+- [ ] Send messages in a room and a DM. Confirm the recipient's notification
+      count increases and the messages appear under **Notifications**.
+- [ ] Open the DM, select **Mute notifications**, and send another DM from the
+      other account. Confirm it does not increase the count or appear in the
+      notification list, while messages from an unmuted room still notify.
+- [ ] Reload and confirm the DM remains muted. Unmute it and confirm its hidden,
+      unread notifications appear again. Repeat the mute check for a room.
+- [ ] With unread notifications from multiple conversations, including a muted
+      one, select **Mark all as read**. Confirm the count is zero and stays zero
+      after reloading and unmuting. If you have more than 50 unread notifications,
+      confirm older ones are marked read too.
+- [ ] Confirm one account's mute settings do not change the other account's.
+- [ ] Confirm room discovery, joining, room settings, and sending messages still
+      work. A removed public-room member should still need approval to rejoin.
 
 ## Set up Firebase
 
@@ -84,10 +102,23 @@ to the same Firebase project. Redeploy after changing the code or rules.
 
 - **Create an account:** enter an email, a unique username (3–20 lowercase letters, numbers, or underscores), and a passcode of at least 10 characters. Users sign in with email and passcode; their username is shown to other chat users.
 - **Reset a passcode:** enter the account email and choose **Send passcode reset email**. The account email is not shown in the chat.
-- **Create a room:** select public or private. Anyone signed in can read and join public rooms. Private rooms are visible only to the usernames invited when the room is created.
+- **Create a room:** choose public or private and add an optional description. Private rooms are visible only to members.
+- **Find public rooms:** use **Find public rooms** to search names and descriptions and see member counts. Select **Join** to join; rooms do not appear in your room list until you are a member.
+- **Room settings:** owners can rename the room, edit its description, add and remove members, assign admins or additional owners, and choose which actions admins may perform. Admin permissions are off by default. To remove an admin or owner, an owner must first change their role to member; a room must always have at least one owner.
+- **Leaving and rejoining:** any room member can leave, but the last owner must first make another member an owner. If the owner is the only member, they must add someone and promote them before leaving. Someone removed from a public room must use **Find public rooms** to request reentry; an owner or admin with permission to add members can approve or deny the request in **Room settings**. Someone who leaves voluntarily can rejoin a public room without requesting. Removed private-room members must be added again by an authorized member.
 - **Start a DM:** enter the other person's username.
-- **Notifications:** the bell shows recent in-app activity for DMs and rooms the user has joined. This is not browser push and won't alert users while the chat is closed.
+- **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
+- **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
 - **Reply and delete:** reply to a message or delete your own messages. Emoji buttons insert common emojis; other emoji can be typed directly.
+- **Settings:** change your username, optional display name, custom text status and profile-picture HTTPS link, or dark mode. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode.
+- **Images:** paste a direct HTTPS image link into the image field, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
+- **Formatting:** select text and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
+
+External image hosts receive viewers' IP addresses when images load, including
+in private conversations. The app does not send the page's referrer to those
+hosts. Profile names, custom statuses and picture links are visible to signed-in users. Use a
+host you trust, and do not use image links to share private files unless the
+host provides appropriate access controls.
 
 ## Embed it in Google Sites
 
@@ -95,4 +126,4 @@ In Google Sites, choose **Insert → Embed → By URL**, paste the Firebase Host
 
 ## Important
 
-Only signed-in users can access the chat. Public rooms are visible to all signed-in users; DMs and private rooms are limited to their members. Usernames are visible to signed-in users so they can find each other. Firestore rules restrict message access, message size, and deletion to the author. Firebase web app configuration is public; Firestore rules, not a hidden API key, control access to your data. This starter does not include moderation or abuse-rate limiting.
+Only signed-in users can access the chat. Public room metadata is visible to signed-in users, but room messages, DMs and private rooms are limited to their members. Usernames are visible to signed-in users so they can find each other. Firestore rules restrict message access, message size, and deletion to the author. Firebase web app configuration is public; Firestore rules, not a hidden API key, control access to your data. This starter does not include abuse-rate limiting.

@@ -16,6 +16,9 @@ function createApp(initialProfile, overrides = {}) {
         value: "",
         hidden: false,
         textContent: "",
+        reset() {},
+        close() { this.open = false; },
+        showModal() { this.open = true; },
         children: [],
         handlers: {},
         addEventListener(type, handler) { this.handlers[type] = handler; },
@@ -55,12 +58,15 @@ function createApp(initialProfile, overrides = {}) {
     }),
     serverTimestamp: () => "timestamp",
     getDocs: async () => ({ docs: [], forEach() {} }),
-    collection: () => ({}),
-    query: () => ({}),
+    collection: (db, ...segments) => ({ kind: "collection", path: segments.join("/") }),
+    query: (base, ...constraints) => ({ kind: "query", base, constraints }),
     limit: () => ({}),
     orderBy: () => ({}),
     where: () => ({}),
-    onSnapshot: () => () => {},
+    onSnapshot: (target, next, error) => {
+      overrides.listeners?.push({ target, next, error });
+      return () => {};
+    },
     ...overrides
   };
   const source = readFileSync(path.join(__dirname, "..", "app.js"), "utf8")
@@ -70,14 +76,16 @@ function createApp(initialProfile, overrides = {}) {
     document: {
       querySelector: element,
       querySelectorAll: () => [],
+      documentElement: { dataset: {} },
       createElement: () => ({
         children: [],
         classList: { toggle() {} },
         addEventListener() {},
         append(...children) { this.children.push(...children); }
-      })
+      }),
+      createTextNode: (text) => ({ textContent: text })
     },
-    console
+    console: { error() {} }
   });
   vm.runInContext(source, context);
   return { element, documents, calls, firebase, run: (code) => vm.runInContext(code, context) };
@@ -165,15 +173,21 @@ test("sign-out invalidates pending profile lists and clears sensitive view state
 test("conversation snapshots refresh active membership and load missing profiles", async () => {
   const listeners = [];
   const app = createApp({ username: "member" }, {
+    listeners,
     getDoc: async (ref) => ({
       exists: () => true,
       data: () => ({ username: ref === "users/new" ? "newuser" : "member" })
     }),
-    onSnapshot: (query, next) => { listeners.push(next); return () => {}; }
+    onSnapshot: (target, next, error) => {
+      listeners.push({ target, next, error });
+      return () => {};
+    }
   });
   await app.run('activateUser({ uid: "user-1" })');
   app.run('activeConversation = { id: "room", type: "room", name: "Room", members: ["user-1"] }');
-  listeners[0]({ docs: [{
+  const conversations = listeners.find(({ target }) =>
+    target.kind === "query" && target.base.path === "conversations");
+  conversations.next({ docs: [{
     id: "room",
     data: () => ({ type: "room", name: "Room", members: ["user-1", "new"] })
   }] });
@@ -184,30 +198,44 @@ test("conversation snapshots refresh active membership and load missing profiles
 
 test("public room messages remain viewable if joining fails", async () => {
   let snapshots = 0;
+  let messageSubscription = false;
   const app = createApp({ username: "member" }, {
     updateDoc: async () => { throw new Error("room full"); },
     arrayUnion: (uid) => uid,
-    onSnapshot: () => { snapshots++; return () => {}; }
+    onSnapshot: (target) => {
+      snapshots++;
+      if (target.kind === "query" && target.base.path === "conversations/full/messages") {
+        messageSubscription = true;
+      }
+      return () => {};
+    }
   });
   await app.run('activateUser({ uid: "user-1" })');
   await app.run('openConversation({ id: "full", type: "room", visibility: "public", name: "Full", members: ["other"] })');
   assert.equal(app.run("activeConversation.id"), "full");
   assert.equal(app.element("#conversation-view").hidden, false);
-  assert.equal(snapshots, 5);
+  assert.ok(snapshots > 0);
+  assert.equal(messageSubscription, true);
 });
 
 test("message snapshots load uncached sender profiles", async () => {
   const listeners = [];
   const app = createApp({ username: "member" }, {
+    listeners,
     getDoc: async (ref) => ({
       exists: () => true,
       data: () => ({ username: ref === "users/sender" ? "sendername" : "member" })
     }),
-    onSnapshot: (query, next) => { listeners.push(next); return () => {}; }
+    onSnapshot: (target, next, error) => {
+      listeners.push({ target, next, error });
+      return () => {};
+    }
   });
   await app.run('activateUser({ uid: "user-1" })');
   await app.run('openConversation({ id: "room", type: "room", visibility: "private", name: "Room", members: ["user-1"] })');
-  listeners[4]({ docs: [{ id: "message", data: () => ({ senderId: "sender", text: "hello" }) }] });
+  const messages = listeners.find(({ target }) =>
+    target.kind === "query" && target.base.path === "conversations/room/messages");
+  messages.next({ docs: [{ id: "message", data: () => ({ senderId: "sender", text: "hello" }) }] });
   await new Promise(setImmediate);
   assert.equal(app.run('profileName("sender")'), "sendername");
   assert.equal(app.element("#messages").children[0].children[0].children[0].textContent, "@sendername");
