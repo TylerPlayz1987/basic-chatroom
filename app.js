@@ -97,6 +97,8 @@ const profileStatus = document.querySelector("#profile-status");
 const passwordForm = document.querySelector("#password-form");
 const passwordStatus = document.querySelector("#password-status");
 const imageUrlInput = document.querySelector("#image-url");
+const formatPicker = document.querySelector("#format-picker");
+const formatToggle = document.querySelector("#toggle-format");
 const roomDescriptionInput = document.querySelector("#room-description");
 const discoverDialog = document.querySelector("#discover-dialog");
 const discoverStatus = document.querySelector("#discover-status");
@@ -322,6 +324,7 @@ function closeConversation(message) {
   unreadAtOpen.clear();
   awaitingInitialUnread = false;
   replyToMessageId = null;
+  setFormatPickerOpen(false);
   messagesList.replaceChildren();
   document.querySelector("#empty-state").hidden = false;
   document.querySelector("#conversation-view").hidden = true;
@@ -386,6 +389,7 @@ function resetSessionView() {
   unreadAtOpen.clear();
   awaitingInitialUnread = false;
   replyToMessageId = null;
+  setFormatPickerOpen(false);
   notificationItems = [];
   unreadNotificationItems = [];
   notificationSettingsLoaded = false;
@@ -753,6 +757,7 @@ async function openConversation(conversation) {
       .map((item) => item.id));
     awaitingInitialUnread = !unreadNotificationsLoaded;
     replyToMessageId = null;
+    setFormatPickerOpen(false);
     document.querySelector("#empty-state").hidden = true;
     document.querySelector("#conversation-view").hidden = false;
     updateConversationView();
@@ -1923,13 +1928,22 @@ document.querySelector("#cancel-reply").addEventListener("click", () => {
   renderReplyPreview();
 });
 
-document.querySelectorAll("[data-emoji]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const start = messageInput.selectionStart;
-    const end = messageInput.selectionEnd;
-    messageInput.setRangeText(button.dataset.emoji, start, end, "end");
-    messageInput.focus();
-  });
+function setFormatPickerOpen(open) {
+  formatPicker.hidden = !open;
+  formatToggle.setAttribute("aria-expanded", String(open));
+}
+
+formatToggle.addEventListener("click", () => setFormatPickerOpen(formatPicker.hidden));
+document.addEventListener("click", (event) => {
+  if (event.target !== formatToggle && !formatPicker.contains(event.target)) {
+    setFormatPickerOpen(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !formatPicker.hidden) {
+    setFormatPickerOpen(false);
+    formatToggle.focus();
+  }
 });
 
 document.querySelectorAll("[data-format]").forEach((button) => {

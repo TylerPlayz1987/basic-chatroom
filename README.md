@@ -157,10 +157,10 @@ to the same Firebase project. Redeploy after changing the code or rules.
   choose **Start DM**. Search shows up to 10 matches; refine the prefix if needed.
 - **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. Conversations with unread messages appear in bold; muted conversations appear gray, including when bold. Opening a conversation marks its notifications as read, including muted ones. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
 - **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
-- **Reply and delete:** reply to a message or delete your own messages. Emoji buttons insert common emojis; other emoji can be typed directly.
+- **Reply and delete:** reply to a message or delete your own messages.
 - **Settings:** change your username, optional display name, custom text status and profile-picture HTTPS link, or dark mode. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
 - **Images:** paste a direct HTTPS image link into the image field, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
-- **Formatting:** select text and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
+- **Formatting:** select text, choose **Format** beside Send, and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
 
 The searchable directory, including opted-in first and last names and usernames,
 is visible to all signed-in users. Each people search runs three Firestore

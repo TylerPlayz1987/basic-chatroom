@@ -79,6 +79,7 @@ function createApp(initialProfile, overrides = {}) {
     document: {
       querySelector: element,
       querySelectorAll: () => [],
+      addEventListener() {},
       documentElement: { dataset: {} },
       createElement: () => ({
         children: [],

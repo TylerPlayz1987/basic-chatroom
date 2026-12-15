@@ -25,6 +25,9 @@ class Element {
   get textContent() { return this.children.map((child) => child.textContent).join(""); }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
+  contains(element) {
+    return this === element || this.children.some((child) => child.contains?.(element));
+  }
   replaceChildren(...children) {
     this.children = children;
     if (this.tag === "#messages") this.scrollTop = 0;
@@ -34,7 +37,7 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; this.handlers.close?.(); }
   reset() {}
-  focus() {}
+  focus() { this.focused = true; }
   setRangeText(text, start, end) {
     this.value = this.value.slice(0, start) + text + this.value.slice(end);
   }
@@ -168,11 +171,13 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     return button;
   });
   const document = {
+    handlers: {},
     querySelector: getElement,
     querySelectorAll: (selector) => selector === "[data-format]" ? formatButtons : [],
     createElement: (tag) => new Element(tag),
     createTextNode: (text) => ({ textContent: text }),
-    documentElement: { dataset: {} }
+    documentElement: { dataset: {} },
+    addEventListener(name, callback) { this.handlers[name] = callback; }
   };
   const source = readFileSync(path.join(__dirname, "..", "app.js"), "utf8")
     .replace(/import\s*(\{[\s\S]*?\})\s*from\s*"[^"]+";/g, "const $1 = firebase;");
@@ -351,6 +356,36 @@ test("passcode changes stop if the session changes during reauthentication", asy
     assert.equal(app.passwordCalls.length, 1);
     assert.match(app.element("#password-status").textContent, /session changed/);
   }
+});
+
+test("format menu toggles, applies formatting, and closes on escape or outside click", async () => {
+  const app = createApp();
+  await signIn(app);
+  const toggle = app.element("#toggle-format");
+  const picker = app.element("#format-picker");
+  const input = app.element("#message");
+  assert.equal(picker.hidden, true);
+  toggle.handlers.click();
+  assert.equal(picker.hidden, false);
+  assert.equal(toggle["aria-expanded"], "true");
+  for (const [index, marker] of ["**", "*", "__", "~~", "||"].entries()) {
+    input.value = "hello";
+    input.setSelectionRange(0, 5);
+    app.formatButtons[index].handlers.click();
+    assert.equal(input.value, `${marker}hello${marker}`);
+    assert.equal(input.selectionStart, marker.length);
+    assert.equal(input.selectionEnd, marker.length + 5);
+  }
+  app.document.handlers.keydown({ key: "Escape" });
+  assert.equal(picker.hidden, true);
+  assert.equal(toggle["aria-expanded"], "false");
+  assert.equal(toggle.focused, true);
+  toggle.handlers.click();
+  app.document.handlers.click({ target: input });
+  assert.equal(picker.hidden, true);
+  toggle.handlers.click();
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  assert.equal(picker.hidden, true);
 });
 
 test("formatting uses safe elements and hides spoilers in previews", () => {

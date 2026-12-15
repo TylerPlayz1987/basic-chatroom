@@ -254,7 +254,6 @@
       }
 
       .message-actions button,
-      #emoji-picker button,
       #format-picker button {
         padding: 4px 8px;
         border-color: #dadce0;
@@ -280,8 +279,9 @@
       }
 
       #message-form {
+        position: relative;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
         gap: 8px;
       }
 
@@ -311,10 +311,18 @@
         font-size: inherit;
       }
 
-      #format-picker,
-      #emoji-picker {
+      #format-picker {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 6px);
+        z-index: 1;
+        max-width: 100%;
         flex-wrap: wrap;
-        margin-bottom: 6px;
+        padding: 6px;
+        border: 1px solid #dadce0;
+        border-radius: 6px;
+        background: #fff;
+        box-shadow: 0 4px 14px #0002;
       }
 
       #settings-dialog label {
@@ -408,6 +416,7 @@
       html[data-theme="dark"] aside,
       html[data-theme="dark"] #conversation-panel,
       html[data-theme="dark"] #notifications-panel,
+      html[data-theme="dark"] #format-picker,
       html[data-theme="dark"] dialog {
         color: #e8eaed;
         border-color: #555b64;
@@ -433,7 +442,6 @@
       html[data-theme="dark"] .message-heading strong,
       html[data-theme="dark"] .conversation-list button,
       html[data-theme="dark"] .message-actions button,
-      html[data-theme="dark"] #emoji-picker button,
       html[data-theme="dark"] #format-picker button,
       html[data-theme="dark"] #notification-list button {
         color: #e8eaed;
@@ -444,7 +452,6 @@
       }
 
       html[data-theme="dark"] .message-actions button,
-      html[data-theme="dark"] #emoji-picker button,
       html[data-theme="dark"] #format-picker button,
       html[data-theme="dark"] #notification-list button {
         border-color: #555b64;
@@ -519,6 +526,25 @@
       @media (max-width: 640px) {
         #chat-app {
           padding: 8px;
+        }
+
+        #message-form {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        #message {
+          grid-column: 1 / -1;
+        }
+
+        #toggle-format {
+          justify-self: end;
+          max-width: 100%;
+        }
+
+        #toggle-format,
+        #send {
+          padding: 7px 3px;
+          font-size: 0.75rem;
         }
 
         .layout {
@@ -615,23 +641,16 @@
               <span id="reply-preview-text"></span>
               <button id="cancel-reply" type="button" aria-label="Cancel reply">×</button>
             </div>
-            <div id="emoji-picker" class="composer-tools" aria-label="Emoji">
-              <button type="button" data-emoji="😀">😀</button>
-              <button type="button" data-emoji="😂">😂</button>
-              <button type="button" data-emoji="❤️">❤️</button>
-              <button type="button" data-emoji="👍">👍</button>
-              <button type="button" data-emoji="🎉">🎉</button>
-              <button type="button" data-emoji="😊">😊</button>
-            </div>
-            <div id="format-picker" class="composer-tools" aria-label="Text formatting">
-              <button type="button" data-format="**" aria-label="Bold"><strong>B</strong></button>
-              <button type="button" data-format="*" aria-label="Italic"><em>I</em></button>
-              <button type="button" data-format="__" aria-label="Underline"><u>U</u></button>
-              <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
-              <button type="button" data-format="||">Spoiler</button>
-            </div>
             <form id="message-form">
+              <div id="format-picker" class="composer-tools" role="group" aria-label="Text formatting" hidden>
+                <button type="button" data-format="**" aria-label="Bold"><strong>B</strong></button>
+                <button type="button" data-format="*" aria-label="Italic"><em>I</em></button>
+                <button type="button" data-format="__" aria-label="Underline"><u>U</u></button>
+                <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
+                <button type="button" data-format="||">Spoiler</button>
+              </div>
               <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off">
+              <button id="toggle-format" type="button" aria-controls="format-picker" aria-expanded="false">Format</button>
               <button id="send" type="submit">Send</button>
               <input id="image-url" type="url" maxlength="2048" placeholder="Optional HTTPS image link" aria-label="Image link">
             </form>
