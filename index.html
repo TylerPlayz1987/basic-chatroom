@@ -186,6 +186,14 @@
         background: #e8f0fe;
       }
 
+      .conversation-list button.unread {
+        font-weight: 700;
+      }
+
+      .conversation-list button.muted {
+        color: #5f6368;
+      }
+
       #conversation-panel {
         display: flex;
         flex-direction: column;
@@ -429,6 +437,10 @@
       html[data-theme="dark"] #format-picker button,
       html[data-theme="dark"] #notification-list button {
         color: #e8eaed;
+      }
+
+      html[data-theme="dark"] .conversation-list button.muted {
+        color: #bdc1c6;
       }
 
       html[data-theme="dark"] .message-actions button,

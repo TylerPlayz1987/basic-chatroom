@@ -48,13 +48,16 @@ Use two test accounts in separate browsers or an incognito window.
 - [ ] In **Settings**, save a custom status. Confirm the other account sees it
       beside your name in a message or the DM title. Reload, then clear the status
       and confirm it disappears.
-- [ ] Send messages in a room and a DM. Confirm the recipient's notification
-      count increases and the messages appear under **Notifications**.
-- [ ] Open the DM, select **Mute notifications**, and send another DM from the
-      other account. Confirm it does not increase the count or appear in the
-      notification list, while messages from an unmuted room still notify.
-- [ ] Reload and confirm the DM remains muted. Unmute it and confirm its hidden,
-      unread notifications appear again. Repeat the mute check for a room.
+- [ ] While the recipient is viewing a different conversation, send messages in
+      a room and a DM. Confirm both names become bold and notifications appear.
+      Open each conversation and confirm its name is no longer bold and its
+      notifications are marked read.
+- [ ] Mute the DM, switch to another conversation, and send another DM from the
+      other account. Confirm its name is gray and bold, without an alert or
+      notification count increase. Open it and confirm the bold clears.
+- [ ] Reload and confirm the DM remains muted. Send another message while viewing
+      a different conversation; unmute the DM without opening it and confirm
+      its hidden, unread notification appears. Repeat the mute check for a room.
 - [ ] With unread notifications from multiple conversations, including a muted
       one, select **Mark all as read**. Confirm the count is zero and stays zero
       after reloading and unmuting. If you have more than 50 unread notifications,
@@ -152,7 +155,7 @@ to the same Firebase project. Redeploy after changing the code or rules.
   has opted in, enter the start of their username,
   first name, or last name and select **Search people**. Select a result and
   choose **Start DM**. Search shows up to 10 matches; refine the prefix if needed.
-- **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
+- **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. Conversations with unread messages appear in bold; muted conversations appear gray, including when bold. Opening a conversation marks its notifications as read, including muted ones. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
 - **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
 - **Reply and delete:** reply to a message or delete your own messages. Emoji buttons insert common emojis; other emoji can be typed directly.
 - **Settings:** change your username, optional display name, custom text status and profile-picture HTTPS link, or dark mode. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.

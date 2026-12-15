@@ -123,6 +123,9 @@ let conversationGeneration = 0;
 let signupInProgress = false;
 let activeConversation = null;
 let activeMessages = [];
+let activeMessagesLoaded = false;
+let unreadAtOpen = new Set();
+let awaitingInitialUnread = false;
 let replyToMessageId = null;
 let messageUnsubscribe = null;
 let notificationUnsubscribe = null;
@@ -149,6 +152,7 @@ let settingsDirectoryLoaded = false;
 let dmSearchGeneration = 0;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
+const pendingConversationReads = new Set();
 const profileCache = new Map();
 const extraProfileUnsubscribers = new Map();
 const pendingProfiles = new Map();
@@ -314,6 +318,9 @@ function closeConversation(message) {
   messageUnsubscribe = null;
   activeConversation = null;
   activeMessages = [];
+  activeMessagesLoaded = false;
+  unreadAtOpen.clear();
+  awaitingInitialUnread = false;
   replyToMessageId = null;
   messagesList.replaceChildren();
   document.querySelector("#empty-state").hidden = false;
@@ -375,6 +382,9 @@ function resetSessionView() {
   imageUrlInput.value = "";
   activeConversation = null;
   activeMessages = [];
+  activeMessagesLoaded = false;
+  unreadAtOpen.clear();
+  awaitingInitialUnread = false;
   replyToMessageId = null;
   notificationItems = [];
   unreadNotificationItems = [];
@@ -383,6 +393,7 @@ function resetSessionView() {
   markingAllRead = false;
   updatingMute = false;
   mutedConversations.clear();
+  pendingConversationReads.clear();
   notificationStatus.textContent = "";
   firstNotificationSnapshot = true;
   profileCache.clear();
@@ -566,6 +577,7 @@ function subscribeToConversations() {
 }
 
 function renderConversations() {
+  const unreadConversations = new Set(unreadNotificationItems.map((item) => item.conversationId));
   const lists = [
     ["#public-rooms", conversationLists.public],
     ["#private-rooms", conversationLists.private],
@@ -583,6 +595,15 @@ function renderConversations() {
       button.textContent = conversationTitle(conversation);
       button.title = button.textContent;
       button.classList.toggle("selected", activeConversation?.id === conversation.id);
+      const unread = unreadNotificationsLoaded && unreadConversations.has(conversation.id);
+      const muted = mutedConversations.has(conversation.id);
+      button.classList.toggle("unread", unread);
+      button.classList.toggle("muted", muted);
+      if (unread || muted) {
+        button.setAttribute("aria-label", `${button.textContent} (${[
+          unread ? "unread messages" : "", muted ? "muted" : ""
+        ].filter(Boolean).join(", ")})`);
+      }
       button.addEventListener("click", () => openConversation(conversation));
       item.append(button);
       list.append(item);
@@ -726,6 +747,11 @@ async function openConversation(conversation) {
     messageUnsubscribe?.();
     activeConversation = conversation;
     activeMessages = [];
+    activeMessagesLoaded = false;
+    unreadAtOpen = new Set(unreadNotificationItems
+      .filter((item) => item.conversationId === conversation.id)
+      .map((item) => item.id));
+    awaitingInitialUnread = !unreadNotificationsLoaded;
     replyToMessageId = null;
     document.querySelector("#empty-state").hidden = true;
     document.querySelector("#conversation-view").hidden = false;
@@ -744,9 +770,11 @@ async function openConversation(conversation) {
       if (generation !== sessionGeneration || opening !== conversationGeneration
         || activeConversation?.id !== conversation.id) return;
       activeMessages = snapshot.docs.reverse().map((item) => ({ id: item.id, ...item.data() }));
+      activeMessagesLoaded = true;
       syncExtraProfiles();
       loadMissingProfiles(activeMessages.map((message) => message.senderId));
       renderMessages();
+      markOpenConversationRead();
       const viewingOnly = activeConversation.type === "room"
         && activeConversation.visibility === "public"
         && !activeConversation.members.includes(currentUser.uid);
@@ -781,12 +809,14 @@ function subscribeToNotificationSettings(uid) {
       if (!notificationUnsubscribe) subscribeToNotifications();
       updateConversationView();
       renderNotifications();
+      renderConversations();
     },
     (error) => {
       console.error("Could not load notification settings:", error);
       notificationSettingsLoaded = false;
       updateConversationView();
       renderNotifications();
+      renderConversations();
       notificationStatus.textContent = `Could not load notification settings. ${readableError(error)}`;
       setStatus(`Could not load notification settings. ${readableError(error)}`);
     }
@@ -820,15 +850,56 @@ function subscribeToNotifications() {
   });
   unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)), (snapshot) => {
     unreadNotificationItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    if (awaitingInitialUnread && activeConversation) {
+      unreadNotificationItems.filter((item) => item.conversationId === activeConversation.id)
+        .forEach((item) => unreadAtOpen.add(item.id));
+      awaitingInitialUnread = false;
+    }
     unreadNotificationsLoaded = true;
     renderNotifications();
+    renderConversations();
+    markOpenConversationRead();
   }, (error) => {
     console.error("Could not load unread notifications:", error);
     unreadNotificationsLoaded = false;
+    renderConversations();
     notificationCount.textContent = "?";
     markAllReadButton.disabled = true;
     notificationStatus.textContent = `Could not load unread notifications. ${readableError(error)}`;
   });
+}
+
+async function markOpenConversationRead() {
+  if (!currentUser || !activeConversation || !activeMessagesLoaded || !unreadNotificationsLoaded) return;
+  const uid = currentUser.uid;
+  const generation = sessionGeneration;
+  const visibleMessageIds = new Set(activeMessages.map((message) => message.id));
+  const unread = unreadNotificationItems.filter((item) => (
+    item.conversationId === activeConversation.id
+      && (unreadAtOpen.has(item.id) || visibleMessageIds.has(item.messageId))
+      && !pendingConversationReads.has(item.id)
+  ));
+  if (!unread.length) return;
+  unread.forEach((item) => pendingConversationReads.add(item.id));
+  try {
+    for (let offset = 0; offset < unread.length; offset += 400) {
+      if (generation !== sessionGeneration || currentUser?.uid !== uid) return;
+      const batch = writeBatch(db);
+      unread.slice(offset, offset + 400).forEach((item) => {
+        batch.update(doc(db, "users", uid, "notifications", item.id), { read: true });
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    console.error("Could not mark conversation notifications as read:", error);
+    if (generation === sessionGeneration && currentUser?.uid === uid) {
+      setStatus(`Could not mark conversation notifications as read. ${readableError(error)}`);
+    }
+  } finally {
+    if (generation === sessionGeneration) {
+      unread.forEach((item) => pendingConversationReads.delete(item.id));
+    }
+  }
 }
 
 function renderNotifications() {

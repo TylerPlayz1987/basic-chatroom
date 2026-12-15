@@ -10,7 +10,14 @@ class Element {
     this.children = [];
     this.handlers = {};
     this.dataset = {};
-    this.classList = { toggle() {} };
+    const classes = new Set();
+    this.classList = {
+      toggle(name, enabled) {
+        if (enabled) classes.add(name);
+        else classes.delete(name);
+      },
+      contains: (name) => classes.has(name)
+    };
     this.value = "";
     this.hidden = false;
   }
@@ -58,6 +65,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   let unreadFetchError = null;
   let directoryReadError = null;
   let deleteError = null;
+  let batchError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
   const snapshot = (key) => ({
@@ -145,6 +153,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
         set: (key, value) => writes.push({ key, value }),
         update: (key, value) => writes.push({ key, value }),
         commit: async () => {
+          if (batchError) throw batchError;
           writes.forEach(({ key, value }) => {
             if (docs.has(key)) docs.set(key, { ...docs.get(key), ...value });
           });
@@ -177,7 +186,8 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; },
     failDirectoryRead(error) { directoryReadError = error; },
-    failDelete(error) { deleteError = error; }
+    failDelete(error) { deleteError = error; },
+    failBatch(error) { batchError = error; }
   };
 }
 
@@ -571,6 +581,103 @@ test("muting rooms and DMs hides alerts and persists the setting", async () => {
   assert.equal(app.docs.has("users/alice/notificationSettings/dm"), false);
   emitSettings(app);
   assert.equal(app.element("#notification-count").textContent, "1");
+});
+
+test("unread rooms and muted DMs are styled and opening them marks notifications read", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = { id: "room", type: "room", visibility: "public", name: "Room", members: ["alice", "bob"] };
+  const dm = { id: "dm", type: "dm", members: ["alice", "bob"] };
+  app.context.testRoom = room;
+  app.context.testDm = dm;
+  vm.runInContext("conversationLists.public = [testRoom]; conversationLists.direct = [testDm];", app.context);
+  emitSettings(app, [{ id: "dm", muted: true }]);
+  const notifications = [
+    { id: "n1", conversationId: "room", messageId: "m1", read: false },
+    { id: "n2", conversationId: "dm", messageId: "m2", read: false }
+  ];
+  notifications.forEach((item) => app.docs.set(`users/alice/notifications/${item.id}`, item));
+  emitNotifications(app, true, notifications);
+  const roomButton = () => app.element("#public-rooms").children[0].children[0];
+  const dmButton = () => app.element("#direct-messages").children[0].children[0];
+  assert.equal(roomButton().classList.contains("unread"), true);
+  assert.equal(dmButton().classList.contains("unread"), true);
+  assert.equal(dmButton().classList.contains("muted"), true);
+  assert.match(dmButton()["aria-label"], /unread messages, muted/);
+
+  await app.context.openConversation(room);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  const roomMessages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  roomMessages.next({ docs: [] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+  assert.equal(app.docs.get("users/alice/notifications/n2").read, false);
+  emitNotifications(app, true, [notifications[1]]);
+  assert.equal(roomButton().classList.contains("unread"), false);
+  assert.equal(dmButton().classList.contains("unread"), true);
+
+  await app.context.openConversation(dm);
+  const dmMessages = app.listeners.find((item) => item.target.base?.path === "conversations/dm/messages");
+  dmMessages.next({ docs: [] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n2").read, true);
+  emitNotifications(app, true, []);
+  assert.equal(dmButton().classList.contains("unread"), false);
+  assert.equal(dmButton().classList.contains("muted"), true);
+});
+
+test("new notifications in an open conversation are read only after their messages appear", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, true, []);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  messages.next({ docs: [] });
+  const notification = { id: "n1", conversationId: "room", messageId: "m1", read: false };
+  app.docs.set("users/alice/notifications/n1", notification);
+  emitNotifications(app, true, [notification]);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  messages.next({ docs: [{ id: "m1", data: () => ({ senderId: "bob", text: "Hello" }) }] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+});
+
+test("opening before unread notifications load still clears older notifications", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  messages.next({ docs: [] });
+  const notification = { id: "old", conversationId: "room", messageId: "old-message", read: false };
+  app.docs.set("users/alice/notifications/old", notification);
+  emitNotifications(app, true, [notification]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, true);
+});
+
+test("opening a conversation batches unread notifications and reports failures", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  const unread = Array.from({ length: 401 }, (_, index) => ({
+    id: `n${index}`, conversationId: "room", messageId: `m${index}`, read: false
+  }));
+  unread.forEach((item) => app.docs.set(`users/alice/notifications/${item.id}`, item));
+  emitNotifications(app, true, unread);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  app.failBatch(new Error("Server unavailable"));
+  messages.next({ docs: [] });
+  await new Promise(setImmediate);
+  assert.match(app.element("#status").textContent, /Could not mark conversation notifications as read/);
+  assert.equal(app.docs.get("users/alice/notifications/n0").read, false);
+  app.failBatch(null);
+  messages.next({ docs: [] });
+  await new Promise(setImmediate);
+  assert.deepEqual(app.batches.map((batch) => batch.length), [400, 1]);
+  assert.equal(unread.every((item) => app.docs.get(`users/alice/notifications/${item.id}`).read), true);
 });
 
 test("statuses update for conversation users", async () => {
