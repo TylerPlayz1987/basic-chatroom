@@ -51,6 +51,28 @@ async function commit(auth, writes) {
   return { status: response.status, body: await response.text() };
 }
 
+test.before(async () => {
+  if (!host) return;
+  const paths = [
+    "conversations/managed",
+    "conversations/legacy",
+    "conversations/room/messages/image-notify",
+    "conversations/room/messages/image",
+    "conversations/room/messages/text",
+    "conversations/room",
+    "conversations/private",
+    "users/alice/notificationSettings/room",
+    "users/bob/notifications/image-notify",
+    "users/alice",
+    "users/bob",
+    "usernames/alice",
+    "usernames/new_alice",
+    "usernames/bob"
+  ];
+  const result = await commit("owner", paths.map((path) => ({ delete: `${root}/${path}` })));
+  assert.equal(result.status, 200, result.body);
+});
+
 test("room roles, membership and rejoin requests are enforced", { skip: !host }, async () => {
   const alice = token("owner1");
   const bob = token("admin1");
