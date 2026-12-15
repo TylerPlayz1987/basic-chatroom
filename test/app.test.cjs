@@ -10,7 +10,14 @@ class Element {
     this.children = [];
     this.handlers = {};
     this.dataset = {};
-    this.classList = { toggle() {} };
+    const classes = new Set();
+    this.classList = {
+      toggle(name, enabled) {
+        if (enabled) classes.add(name);
+        else classes.delete(name);
+      },
+      contains: (name) => classes.has(name)
+    };
     this.value = "";
     this.hidden = false;
   }
@@ -18,6 +25,9 @@ class Element {
   get textContent() { return this.children.map((child) => child.textContent).join(""); }
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
+  contains(element) {
+    return this === element || this.children.some((child) => child.contains?.(element));
+  }
   replaceChildren(...children) {
     this.children = children;
     if (this.tag === "#messages") this.scrollTop = 0;
@@ -27,7 +37,7 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; this.handlers.close?.(); }
   reset() {}
-  focus() {}
+  focus() { this.focused = true; }
   setRangeText(text, start, end) {
     this.value = this.value.slice(0, start) + text + this.value.slice(end);
   }
@@ -41,7 +51,7 @@ function getElement(selector) {
   return elements.get(selector);
 }
 
-function createApp() {
+function createApp(location = { hostname: "localhost", search: "" }) {
   elements = new Map();
   const docs = new Map([
     ["users/alice", { username: "alice", createdAt: "timestamp" }],
@@ -54,14 +64,25 @@ function createApp() {
   const batches = [];
   const passwordCalls = [];
   const listeners = [];
+  const emulatorCalls = [];
   let unreadFetchError = null;
+  let directoryReadError = null;
+  let deleteError = null;
+  let batchError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
-  const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
+  const snapshot = (key) => ({
+    id: key.split("/").at(-1), exists: () => docs.has(key), data: () => docs.get(key)
+  });
   const firebase = {
-    initializeApp: () => ({}),
+    initializeApp: (config) => {
+      emulatorCalls.push(["project", config.projectId]);
+      return {};
+    },
     getAuth: () => auth,
     getFirestore: () => ({}),
+    connectAuthEmulator: (instance, url) => emulatorCalls.push(["auth", url]),
+    connectFirestoreEmulator: (instance, host, port) => emulatorCalls.push(["firestore", host, port]),
     onAuthStateChanged: () => {},
     signInWithEmailAndPassword: async () => {
       auth.currentUser = user;
@@ -77,8 +98,22 @@ function createApp() {
     doc: (base, ...parts) => parts.length ? parts.join("/") : `${base.path}/generated-${++nextId}`,
     collection: (base, ...parts) => ({ path: parts.join("/") }),
     getDoc: async (key) => snapshot(key),
+    getDocFromServer: async (key) => {
+      if (directoryReadError) throw directoryReadError;
+      return snapshot(key);
+    },
     getDocsFromServer: async (target) => {
       if (unreadFetchError) throw unreadFetchError;
+      if (target.base?.path === "userDirectory") {
+        const field = target.constraints.find((constraint) => constraint.order)?.order;
+        const start = target.constraints.find((constraint) => constraint.start)?.start;
+        const end = target.constraints.find((constraint) => constraint.end)?.end;
+        const results = [...docs.entries()]
+          .filter(([key, data]) => key.startsWith("userDirectory/") && data[field] >= start && data[field] <= end)
+          .slice(0, 10)
+          .map(([key]) => snapshot(key));
+        return { docs: results };
+      }
       if (target.base?.path === "users/alice/notifications") {
         return { docs: [...docs.entries()]
           .filter(([key, data]) => key.startsWith("users/alice/notifications/") && !data.read)
@@ -89,15 +124,27 @@ function createApp() {
     getDocs: async () => ({ forEach() {}, docs: [] }),
     query: (base, ...constraints) => ({ base, constraints }),
     limit: () => ({}),
-    orderBy: () => ({}),
+    orderBy: (field) => ({ order: field }),
+    startAt: (value) => ({ start: value }),
+    endAt: (value) => ({ end: value }),
     where: (field, operator, value) => ({ field, operator, value }),
-    onSnapshot: (target, next, error) => {
-      const listener = { target, next, error };
+    onSnapshot: (target, options, next, error) => {
+      if (typeof options === "function") {
+        error = next;
+        next = options;
+        options = {};
+      }
+      const listener = { target, options, next: (value) => next({
+        ...value, metadata: value.metadata ?? { fromCache: false }
+      }), error };
       listeners.push(listener);
       return () => { listener.closed = true; };
     },
     setDoc: async (key, value) => docs.set(key, value),
-    deleteDoc: async (key) => docs.delete(key),
+    deleteDoc: async (key) => {
+      if (deleteError) throw deleteError;
+      docs.delete(key);
+    },
     serverTimestamp: () => "timestamp",
     runTransaction: async (db, callback) => {
       const writes = [];
@@ -116,6 +163,7 @@ function createApp() {
         set: (key, value) => writes.push({ key, value }),
         update: (key, value) => writes.push({ key, value }),
         commit: async () => {
+          if (batchError) throw batchError;
           writes.forEach(({ key, value }) => {
             if (docs.has(key)) docs.set(key, { ...docs.get(key), ...value });
           });
@@ -130,22 +178,40 @@ function createApp() {
     return button;
   });
   const document = {
+    handlers: {},
     querySelector: getElement,
     querySelectorAll: (selector) => selector === "[data-format]" ? formatButtons : [],
     createElement: (tag) => new Element(tag),
     createTextNode: (text) => ({ textContent: text }),
-    documentElement: { dataset: {} }
+    documentElement: { dataset: {} },
+    addEventListener(name, callback) { this.handlers[name] = callback; }
   };
   const source = readFileSync(path.join(__dirname, "..", "app.js"), "utf8")
     .replace(/import\s*(\{[\s\S]*?\})\s*from\s*"[^"]+";/g, "const $1 = firebase;");
-  const context = vm.createContext({ firebase, document, URL, window: { confirm: () => true }, console: { error() {} } });
+  const context = vm.createContext({
+    firebase, document, URL, URLSearchParams,
+    window: { location, confirm: () => true }, console: { error() {} }
+  });
   vm.runInContext(source, context);
   return {
-    context, docs, batches, listeners, passwordCalls, document, formatButtons, auth, element: getElement,
+    context, docs, batches, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
-    failUnreadFetch(error) { unreadFetchError = error; }
+    failUnreadFetch(error) { unreadFetchError = error; },
+    failDirectoryRead(error) { directoryReadError = error; },
+    failDelete(error) { deleteError = error; },
+    failBatch(error) { batchError = error; }
   };
 }
+
+test("emulator mode uses the demo project and rejects non-local hosts", () => {
+  const app = createApp({ hostname: "127.0.0.1", search: "?emulator=1" });
+  assert.deepEqual(app.emulatorCalls, [
+    ["project", "demo-basic-chatroom"],
+    ["auth", "http://127.0.0.1:9099"],
+    ["firestore", "127.0.0.1", 8080]
+  ]);
+  assert.throws(() => createApp({ hostname: "example.com", search: "?emulator=1" }), /only available on localhost/);
+});
 
 async function signIn(app) {
   await app.element("#auth-form").handlers.submit({
@@ -159,16 +225,16 @@ function emitSettings(app, settings = []) {
   listener.next({ forEach: (callback) => settings.forEach(({ id, muted }) => callback({ id, data: () => ({ muted }) })) });
 }
 
-function emitNotifications(app, unread, notifications) {
-  const listener = app.listeners.find((item) => item.target.base?.path === "users/alice/notifications"
+function emitNotifications(app, unread, notifications, fromCache = false) {
+  const listener = app.listeners.findLast((item) => !item.closed && item.target.base?.path === "users/alice/notifications"
     && item.target.constraints.some((constraint) => constraint.field === "read") === unread);
-  listener.next({ docs: notifications.map((item) => ({ id: item.id, data: () => item })) });
+  listener.next({ docs: notifications.map((item) => ({ id: item.id, data: () => item })), metadata: { fromCache } });
 }
 
 test("profile changes reserve the new username and reject a taken name", async () => {
   const app = createApp();
   await signIn(app);
-  app.element("#open-settings").handlers.click();
+  await app.element("#open-settings").handlers.click();
   app.element("#settings-username").value = "new_name";
   app.element("#settings-display-name").value = "Alice";
   app.element("#settings-custom-status").value = "Building things";
@@ -187,6 +253,105 @@ test("profile changes reserve the new username and reject a taken name", async (
   assert.match(app.element("#profile-status").textContent, /already taken/);
   assert.equal(app.docs.get("users/alice").username, "new_name");
   assert.equal(app.docs.get("usernames/bob").uid, "bob");
+});
+
+test("directory opt-in requires names, follows username changes, and removes names on opt-out", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.element("#open-settings").handlers.click();
+  app.element("#settings-searchable").checked = true;
+  app.element("#settings-searchable").handlers.change();
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#profile-status").textContent, /first name and last name/);
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+
+  app.element("#settings-first-name").value = " Alice ";
+  app.element("#settings-last-name").value = " Example ";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.get("userDirectory/alice").firstName, "Alice");
+  assert.equal(app.docs.get("userDirectory/alice").lastNameLower, "example");
+  assert.equal(app.docs.get("users/alice").firstName, undefined);
+  app.element("#settings-username").value = "alice_new";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.get("userDirectory/alice").username, "alice_new");
+
+  app.element("#settings-searchable").checked = false;
+  app.element("#settings-searchable").handlers.change();
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+  await app.element("#open-settings").handlers.click();
+  assert.equal(app.element("#settings-first-name").value, "");
+});
+
+test("profile settings cannot overwrite directory preferences when loading fails", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("userDirectory/alice", {
+    username: "alice", firstName: "Alice", lastName: "Smith",
+    firstNameLower: "alice", lastNameLower: "smith"
+  });
+  app.failDirectoryRead(new Error("Server unavailable"));
+  await app.element("#open-settings").handlers.click();
+  assert.match(app.element("#profile-status").textContent, /Could not load search settings/);
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), true);
+  assert.match(app.element("#profile-status").textContent, /not loaded/);
+});
+
+test("stale profile settings cannot overwrite directory changes", async () => {
+  const app = createApp();
+  await signIn(app);
+  const directory = {
+    username: "alice", firstName: "Alice", lastName: "Smith",
+    firstNameLower: "alice", lastNameLower: "smith"
+  };
+  app.docs.set("userDirectory/alice", directory);
+  await app.element("#open-settings").handlers.click();
+  app.docs.delete("userDirectory/alice");
+  app.element("#settings-custom-status").value = "Away";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), false);
+  assert.equal(app.docs.get("users/alice").customStatus, undefined);
+  assert.match(app.element("#profile-status").textContent, /changed elsewhere/);
+
+  await app.element("#open-settings").handlers.click();
+  app.docs.set("userDirectory/alice", directory);
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("userDirectory/alice"), true);
+  assert.match(app.element("#profile-status").textContent, /changed elsewhere/);
+});
+
+test("people search finds opted-in name and username prefixes while exact usernames still work", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("userDirectory/bob", {
+    username: "bob", firstName: "Robert", lastName: "Smith",
+    firstNameLower: "robert", lastNameLower: "smith"
+  });
+  for (const search of ["BO", "rob", "smi"]) {
+    app.element("#dm-username").value = search;
+    await app.element("#dm-search").handlers.click();
+    const results = app.element("#dm-search-results").children;
+    assert.equal(results.length, 1);
+    assert.match(results[0].textContent, /Robert Smith \(@bob\)/);
+  }
+  app.docs.set("userDirectory/carol", {
+    username: "carol", firstName: "李", lastName: "王",
+    firstNameLower: "李", lastNameLower: "王"
+  });
+  app.element("#dm-username").value = "李";
+  await app.element("#dm-search").handlers.click();
+  assert.match(app.element("#dm-search-results").textContent, /李 王 \(@carol\)/);
+  app.element("#dm-username").value = "smi";
+  await app.element("#dm-search").handlers.click();
+  const button = app.element("#dm-search-results").children[0].children[0];
+  button.handlers.click();
+  assert.equal(app.element("#dm-username").value, "bob");
+  app.docs.delete("userDirectory/bob");
+  await app.element("#dm-search").handlers.click();
+  assert.equal(app.element("#dm-search-results").children.length, 0);
+  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.has("conversations/dm:alice:bob"), true);
 });
 
 test("passcode changes reauthenticate first", async () => {
@@ -221,6 +386,36 @@ test("passcode changes stop if the session changes during reauthentication", asy
     assert.equal(app.passwordCalls.length, 1);
     assert.match(app.element("#password-status").textContent, /session changed/);
   }
+});
+
+test("format menu toggles, applies formatting, and closes on escape or outside click", async () => {
+  const app = createApp();
+  await signIn(app);
+  const toggle = app.element("#toggle-format");
+  const picker = app.element("#format-picker");
+  const input = app.element("#message");
+  assert.equal(picker.hidden, true);
+  toggle.handlers.click();
+  assert.equal(picker.hidden, false);
+  assert.equal(toggle["aria-expanded"], "true");
+  for (const [index, marker] of ["**", "*", "__", "~~", "||"].entries()) {
+    input.value = "hello";
+    input.setSelectionRange(0, 5);
+    app.formatButtons[index].handlers.click();
+    assert.equal(input.value, `${marker}hello${marker}`);
+    assert.equal(input.selectionStart, marker.length);
+    assert.equal(input.selectionEnd, marker.length + 5);
+  }
+  app.document.handlers.keydown({ key: "Escape" });
+  assert.equal(picker.hidden, true);
+  assert.equal(toggle["aria-expanded"], "false");
+  assert.equal(toggle.focused, true);
+  toggle.handlers.click();
+  app.document.handlers.click({ target: input });
+  assert.equal(picker.hidden, true);
+  toggle.handlers.click();
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  assert.equal(picker.hidden, true);
 });
 
 test("formatting uses safe elements and hides spoilers in previews", () => {
@@ -268,6 +463,57 @@ test("image-only messages accept HTTPS links and reject unsafe links", async () 
   assert.equal(app.batches[0][0].value.imageUrl, "https://example.com/image.png");
 });
 
+test("message deletion uses an in-page confirmation and reports failures", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  const path = "conversations/room/messages/one";
+  app.docs.set(path, { senderId: "alice", text: "Hello" });
+  const listener = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  listener.next({ docs: [
+    { id: "other", data: () => ({ senderId: "bob", text: "Other" }) },
+    { id: "one", data: () => ({ senderId: "alice", text: "Hello" }) }
+  ] });
+  const [own, other] = app.element("#messages").children;
+  const ownActions = own.children.find((child) => child.className === "message-actions");
+  const otherActions = other.children.find((child) => child.className === "message-actions");
+  const deleteButton = ownActions.children.find((child) => child.textContent === "Delete");
+  assert.ok(deleteButton);
+  assert.equal(otherActions.children.some((child) => child.textContent === "Delete"), false);
+
+  deleteButton.handlers.click();
+  assert.equal(app.element("#delete-message-dialog").open, true);
+  app.element("#cancel-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+
+  deleteButton.handlers.click();
+  app.failDelete(new Error("Server unavailable"));
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+  assert.match(app.element("#status").textContent, /Could not delete message.*Server unavailable/);
+
+  app.failDelete(null);
+  deleteButton.handlers.click();
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), false);
+});
+
+test("switching conversations cancels a pending message deletion", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const path = "conversations/room/messages/one";
+  app.docs.set(path, { senderId: "alice", text: "Hello" });
+  const listener = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  listener.next({ docs: [{ id: "one", data: () => ({ senderId: "alice", text: "Hello" }) }] });
+  const actions = app.element("#messages").children[0].children.find((child) => child.className === "message-actions");
+  actions.children.find((child) => child.textContent === "Delete").handlers.click();
+  await app.context.openConversation({ id: "other", type: "room", name: "Other", members: ["alice"] });
+  assert.equal(app.element("#delete-message-dialog").open, false);
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+});
+
 test("the last owner must promote another member before leaving", async () => {
   const app = createApp();
   await signIn(app);
@@ -286,8 +532,71 @@ test("the last owner must promote another member before leaving", async () => {
   await select.handlers.change();
   assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
   await app.element("#leave-room").handlers.click();
+  await app.element("#confirm-leave-room").handlers.click();
   assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
   assert.equal(app.docs.get("conversations/room").owners.includes("bob"), true);
+});
+
+test("leaving a room uses an in-page confirmation and removes the member's admin role", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "private", name: "Room",
+    createdBy: "bob", members: ["alice", "bob"], admins: ["alice"]
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#leave-room").handlers.click();
+  assert.equal(app.element("#leave-room-dialog").open, true);
+  app.element("#cancel-leave-room").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), true);
+  await app.element("#leave-room").handlers.click();
+  await app.element("#confirm-leave-room").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("alice"), false);
+  assert.equal(app.docs.get("conversations/room").admins.includes("alice"), false);
+  assert.equal(app.element("#conversation-view").hidden, true);
+  assert.match(app.element("#status").textContent, /left the room/);
+});
+
+test("removing a member uses an in-page confirmation and preserves rejoin rules", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "public", name: "Room",
+    createdBy: "alice", members: ["alice", "bob"], removedMembers: []
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#open-room-settings").handlers.click();
+  const member = app.element("#room-members").children[1];
+  const remove = member.children.find((child) => child.textContent === "Remove");
+  remove.handlers.click();
+  assert.equal(app.element("#remove-member-dialog").open, true);
+  app.element("#cancel-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), true);
+  remove.handlers.click();
+  await app.element("#confirm-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), false);
+  assert.equal(app.docs.get("conversations/room").removedMembers.includes("bob"), true);
+  assert.equal(app.element("#room-settings-status").textContent, "Member removed.");
+});
+
+test("member removal rechecks the member's role before making changes", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "private", name: "Room",
+    createdBy: "alice", members: ["alice", "bob"], admins: []
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#open-room-settings").handlers.click();
+  const member = app.element("#room-members").children[1];
+  member.children.find((child) => child.textContent === "Remove").handlers.click();
+  app.docs.set("conversations/room", { ...room, admins: ["bob"] });
+  await app.element("#confirm-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), true);
+  assert.match(app.element("#room-settings-status").textContent, /Demote this person/);
 });
 
 test("a removed public member requests reentry instead of joining", async () => {
@@ -339,7 +648,161 @@ test("muting rooms and DMs hides alerts and persists the setting", async () => {
   assert.equal(app.element("#notification-count").textContent, "1");
 });
 
-test("statuses update for conversation users outside the profile list", async () => {
+test("unread rooms and muted DMs are styled and opening them marks notifications read", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = { id: "room", type: "room", visibility: "public", name: "Room", members: ["alice", "bob"] };
+  const dm = { id: "dm", type: "dm", members: ["alice", "bob"] };
+  app.context.testRoom = room;
+  app.context.testDm = dm;
+  vm.runInContext("conversationLists.public = [testRoom]; conversationLists.direct = [testDm];", app.context);
+  emitSettings(app, [{ id: "dm", muted: true }]);
+  const notifications = [
+    { id: "n1", conversationId: "room", messageId: "m1", read: false },
+    { id: "n2", conversationId: "dm", messageId: "m2", read: false }
+  ];
+  notifications.forEach((item) => app.docs.set(`users/alice/notifications/${item.id}`, item));
+  emitNotifications(app, true, notifications);
+  const roomButton = () => app.element("#public-rooms").children[0].children[0];
+  const dmButton = () => app.element("#direct-messages").children[0].children[0];
+  assert.equal(roomButton().classList.contains("unread"), true);
+  assert.equal(dmButton().classList.contains("unread"), true);
+  assert.equal(dmButton().classList.contains("muted"), true);
+  assert.match(dmButton()["aria-label"], /unread messages, muted/);
+
+  await app.context.openConversation(room);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  const roomMessages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  roomMessages.next({ docs: [] });
+  emitNotifications(app, true, notifications);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+  assert.equal(app.docs.get("users/alice/notifications/n2").read, false);
+  emitNotifications(app, true, [notifications[1]]);
+  assert.equal(roomButton().classList.contains("unread"), false);
+  assert.equal(dmButton().classList.contains("unread"), true);
+
+  await app.context.openConversation(dm);
+  const dmMessages = app.listeners.find((item) => item.target.base?.path === "conversations/dm/messages");
+  dmMessages.next({ docs: [] });
+  emitNotifications(app, true, [notifications[1]]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n2").read, true);
+  emitNotifications(app, true, []);
+  assert.equal(dmButton().classList.contains("unread"), false);
+  assert.equal(dmButton().classList.contains("muted"), true);
+});
+
+test("new notifications in an open conversation are read only after their messages appear", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, true, []);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  messages.next({ docs: [] });
+  emitNotifications(app, true, []);
+  const notification = { id: "n1", conversationId: "room", messageId: "m1", read: false };
+  app.docs.set("users/alice/notifications/n1", notification);
+  emitNotifications(app, true, [notification]);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  messages.next({ docs: [{ id: "m1", data: () => ({ senderId: "bob", text: "Hello" }) }] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+});
+
+test("opening before unread notifications load still clears older notifications", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  messages.next({ docs: [] });
+  const notification = { id: "old", conversationId: "room", messageId: "old-message", read: false };
+  app.docs.set("users/alice/notifications/old", notification);
+  emitNotifications(app, true, [notification]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, true);
+});
+
+test("opening and reconnecting reconcile unread and message snapshots with the server", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  emitNotifications(app, true, []);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  const unreadListener = app.listeners.findLast((item) => !item.closed
+    && item.target.base?.path === "users/alice/notifications"
+    && item.target.constraints.some((constraint) => constraint.field === "read"));
+  assert.equal(messages.options.includeMetadataChanges, true);
+  assert.equal(unreadListener.options.includeMetadataChanges, true);
+  const old = { id: "old", conversationId: "room", messageId: "outside-window", read: false };
+  app.docs.set("users/alice/notifications/old", old);
+  emitNotifications(app, true, [], true);
+  messages.next({ docs: [], metadata: { fromCache: true } });
+  emitNotifications(app, true, [old]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, false);
+  messages.next({ docs: [], metadata: { fromCache: false } });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/old").read, true);
+
+  const reconnected = { id: "reconnected", conversationId: "room", messageId: "also-outside-window", read: false };
+  app.docs.set("users/alice/notifications/reconnected", reconnected);
+  messages.next({ docs: [], metadata: { fromCache: true } });
+  emitNotifications(app, true, [], true);
+  messages.next({ docs: [], metadata: { fromCache: false } });
+  assert.equal(app.docs.get("users/alice/notifications/reconnected").read, false);
+  emitNotifications(app, true, [reconnected]);
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/reconnected").read, true);
+});
+
+test("hidden conversations retain unread notifications until visible", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  app.document.hidden = true;
+  const notification = { id: "n1", conversationId: "room", messageId: "m1", read: false };
+  app.docs.set("users/alice/notifications/n1", notification);
+  emitNotifications(app, true, [notification]);
+  messages.next({ docs: [{ id: "m1", data: () => ({ senderId: "bob", text: "Hello" }) }] });
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, false);
+  app.document.hidden = false;
+  app.document.handlers.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(app.docs.get("users/alice/notifications/n1").read, true);
+});
+
+test("opening a conversation batches unread notifications and reports failures", async () => {
+  const app = createApp();
+  await signIn(app);
+  emitSettings(app);
+  const unread = Array.from({ length: 401 }, (_, index) => ({
+    id: `n${index}`, conversationId: "room", messageId: `m${index}`, read: false
+  }));
+  unread.forEach((item) => app.docs.set(`users/alice/notifications/${item.id}`, item));
+  emitNotifications(app, true, unread);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  app.failBatch(new Error("Server unavailable"));
+  messages.next({ docs: [] });
+  emitNotifications(app, true, unread);
+  await new Promise(setImmediate);
+  assert.match(app.element("#status").textContent, /Could not mark conversation notifications as read/);
+  assert.equal(app.docs.get("users/alice/notifications/n0").read, false);
+  app.failBatch(null);
+  messages.next({ docs: [] });
+  await new Promise(setImmediate);
+  assert.deepEqual(app.batches.map((batch) => batch.length), [400, 1]);
+  assert.equal(unread.every((item) => app.docs.get(`users/alice/notifications/${item.id}`).read), true);
+});
+
+test("statuses update for conversation users", async () => {
   const app = createApp();
   await signIn(app);
   await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
@@ -363,17 +826,15 @@ test("profile refreshes preserve message scroll without changing message snapsho
   messages.scrollHeight = 1000;
   messages.scrollTop = 250;
 
-  const profiles = app.listeners.find((item) => item.target.base?.path === "users");
-  profiles.next({ forEach: (callback) => callback({
-    id: "alice", data: () => app.docs.get("users/alice")
-  }) });
+  const ownProfile = app.listeners.find((item) => item.target === "users/alice");
+  ownProfile.next({ exists: () => true, data: () => app.docs.get("users/alice") });
   assert.equal(messages.scrollTop, 250);
 
   const bob = app.listeners.find((item) => item.target === "users/bob");
   bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Away" }) });
   assert.equal(messages.scrollTop, 250);
 
-  app.element("#open-settings").handlers.click();
+  await app.element("#open-settings").handlers.click();
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
   assert.equal(messages.scrollTop, 250);
 

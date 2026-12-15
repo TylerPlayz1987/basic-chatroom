@@ -186,6 +186,14 @@
         background: #e8f0fe;
       }
 
+      .conversation-list button.unread {
+        font-weight: 700;
+      }
+
+      .conversation-list button.muted {
+        color: #5f6368;
+      }
+
       #conversation-panel {
         display: flex;
         flex-direction: column;
@@ -246,7 +254,6 @@
       }
 
       .message-actions button,
-      #emoji-picker button,
       #format-picker button {
         padding: 4px 8px;
         border-color: #dadce0;
@@ -272,8 +279,9 @@
       }
 
       #message-form {
+        position: relative;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
         gap: 8px;
       }
 
@@ -303,10 +311,18 @@
         font-size: inherit;
       }
 
-      #format-picker,
-      #emoji-picker {
+      #format-picker {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 6px);
+        z-index: 1;
+        max-width: 100%;
         flex-wrap: wrap;
-        margin-bottom: 6px;
+        padding: 6px;
+        border: 1px solid #dadce0;
+        border-radius: 6px;
+        background: #fff;
+        box-shadow: 0 4px 14px #0002;
       }
 
       #settings-dialog label {
@@ -323,10 +339,39 @@
         margin: 18px 0;
       }
 
+      #settings-dialog,
       #room-settings-dialog,
       #discover-dialog {
         max-height: 85vh;
         overflow-y: auto;
+      }
+
+      #settings-searchable {
+        appearance: none;
+        width: 42px;
+        height: 24px;
+        padding: 2px;
+        border-radius: 12px;
+        background: #747b84;
+        cursor: pointer;
+      }
+
+      #settings-searchable::before {
+        display: block;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: #fff;
+        content: "";
+      }
+
+      #settings-searchable:checked::before {
+        transform: translateX(18px);
+      }
+
+      #settings-searchable:checked,
+      html[data-theme="dark"] #settings-searchable:checked {
+        background: #1a73e8;
       }
 
       #room-settings-dialog label {
@@ -371,6 +416,7 @@
       html[data-theme="dark"] aside,
       html[data-theme="dark"] #conversation-panel,
       html[data-theme="dark"] #notifications-panel,
+      html[data-theme="dark"] #format-picker,
       html[data-theme="dark"] dialog {
         color: #e8eaed;
         border-color: #555b64;
@@ -396,14 +442,16 @@
       html[data-theme="dark"] .message-heading strong,
       html[data-theme="dark"] .conversation-list button,
       html[data-theme="dark"] .message-actions button,
-      html[data-theme="dark"] #emoji-picker button,
       html[data-theme="dark"] #format-picker button,
       html[data-theme="dark"] #notification-list button {
         color: #e8eaed;
       }
 
+      html[data-theme="dark"] .conversation-list button.muted {
+        color: #bdc1c6;
+      }
+
       html[data-theme="dark"] .message-actions button,
-      html[data-theme="dark"] #emoji-picker button,
       html[data-theme="dark"] #format-picker button,
       html[data-theme="dark"] #notification-list button {
         border-color: #555b64;
@@ -480,6 +528,25 @@
           padding: 8px;
         }
 
+        #message-form {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        #message {
+          grid-column: 1 / -1;
+        }
+
+        #toggle-format {
+          justify-self: end;
+          max-width: 100%;
+        }
+
+        #toggle-format,
+        #send {
+          padding: 7px 3px;
+          font-size: 0.75rem;
+        }
+
         .layout {
           grid-template-columns: 135px minmax(0, 1fr);
           gap: 7px;
@@ -544,9 +611,12 @@
           <button id="create-room" type="button">Create a chatroom</button>
           <button id="find-public-rooms" type="button">Find public rooms</button>
           <form id="dm-form">
-            <input id="dm-username" autocomplete="off" placeholder="Username for a DM" aria-label="Username for a direct message" required>
+            <input id="dm-username" autocomplete="off" placeholder="Username or name" aria-label="Username or name for a direct message" required>
+            <button id="dm-search" type="button">Search people</button>
             <button type="submit">Start DM</button>
           </form>
+          <p id="dm-search-status" role="status" aria-live="polite"></p>
+          <ul id="dm-search-results" class="conversation-list" aria-label="People search results"></ul>
           <h2>Public rooms</h2>
           <ul id="public-rooms" class="conversation-list"></ul>
           <h2>Private rooms</h2>
@@ -571,23 +641,16 @@
               <span id="reply-preview-text"></span>
               <button id="cancel-reply" type="button" aria-label="Cancel reply">×</button>
             </div>
-            <div id="emoji-picker" class="composer-tools" aria-label="Emoji">
-              <button type="button" data-emoji="😀">😀</button>
-              <button type="button" data-emoji="😂">😂</button>
-              <button type="button" data-emoji="❤️">❤️</button>
-              <button type="button" data-emoji="👍">👍</button>
-              <button type="button" data-emoji="🎉">🎉</button>
-              <button type="button" data-emoji="😊">😊</button>
-            </div>
-            <div id="format-picker" class="composer-tools" aria-label="Text formatting">
-              <button type="button" data-format="**" aria-label="Bold"><strong>B</strong></button>
-              <button type="button" data-format="*" aria-label="Italic"><em>I</em></button>
-              <button type="button" data-format="__" aria-label="Underline"><u>U</u></button>
-              <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
-              <button type="button" data-format="||">Spoiler</button>
-            </div>
             <form id="message-form">
+              <div id="format-picker" class="composer-tools" role="group" aria-label="Text formatting" hidden>
+                <button type="button" data-format="**" aria-label="Bold"><strong>B</strong></button>
+                <button type="button" data-format="*" aria-label="Italic"><em>I</em></button>
+                <button type="button" data-format="__" aria-label="Underline"><u>U</u></button>
+                <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
+                <button type="button" data-format="||">Spoiler</button>
+              </div>
               <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off">
+              <button id="toggle-format" type="button" aria-controls="format-picker" aria-expanded="false">Format</button>
               <button id="send" type="submit">Send</button>
               <input id="image-url" type="url" maxlength="2048" placeholder="Optional HTTPS image link" aria-label="Image link">
             </form>
@@ -595,6 +658,30 @@
         </section>
       </div>
     </main>
+
+    <dialog id="remove-member-dialog" aria-labelledby="remove-member-prompt">
+      <p id="remove-member-prompt"></p>
+      <div class="dialog-actions">
+        <button id="cancel-remove-member" type="button">Cancel</button>
+        <button id="confirm-remove-member" type="button">Remove member</button>
+      </div>
+    </dialog>
+
+    <dialog id="delete-message-dialog" aria-labelledby="delete-message-prompt">
+      <p id="delete-message-prompt">Delete this message?</p>
+      <div class="dialog-actions">
+        <button id="cancel-delete-message" type="button">Cancel</button>
+        <button id="confirm-delete-message" type="button">Delete message</button>
+      </div>
+    </dialog>
+
+    <dialog id="leave-room-dialog" aria-labelledby="leave-room-prompt">
+      <p id="leave-room-prompt"></p>
+      <div class="dialog-actions">
+        <button id="cancel-leave-room" type="button">Cancel</button>
+        <button id="confirm-leave-room" type="button">Leave room</button>
+      </div>
+    </dialog>
 
     <dialog id="room-dialog">
       <form id="room-form">
@@ -681,6 +768,18 @@
         <label class="checkbox-label">
           <input id="settings-dark-mode" type="checkbox"> Dark mode
         </label>
+        <label class="checkbox-label">
+          <input id="settings-searchable" type="checkbox" role="switch"> Searchable for DMs
+        </label>
+        <p>When enabled, signed-in users can find your first name, last name, and username.</p>
+        <div id="settings-searchable-names" hidden>
+          <label>First name
+            <input id="settings-first-name" maxlength="60" autocomplete="given-name">
+          </label>
+          <label>Last name
+            <input id="settings-last-name" maxlength="60" autocomplete="family-name">
+          </label>
+        </div>
         <button type="submit">Save profile</button>
         <p id="profile-status" role="status" aria-live="polite"></p>
       </form>
@@ -701,7 +800,7 @@
       </div>
     </dialog>
 
-    <footer id="version">v0.2.0</footer>
+    <footer id="version">v0.2.1</footer>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

@@ -1,6 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   EmailAuthProvider,
+  connectAuthEmulator,
   createUserWithEmailAndPassword,
   deleteUser,
   getAuth,
@@ -14,10 +15,13 @@ import {
 import {
   addDoc,
   collection,
+  connectFirestoreEmulator,
   deleteDoc,
   doc,
+  endAt,
   arrayUnion,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   getFirestore,
@@ -28,6 +32,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAt,
   updateDoc,
   where,
   writeBatch
@@ -40,9 +45,17 @@ const firebaseConfig = {
   appId: "1:861793890487:web:140eaa434b2be76a7cdd32"
 };
 
-const app = initializeApp(firebaseConfig);
+const useEmulators = new URLSearchParams(window.location.search).get("emulator") === "1";
+if (useEmulators && !["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+  throw new Error("Emulator mode is only available on localhost or 127.0.0.1.");
+}
+const app = initializeApp(useEmulators ? { ...firebaseConfig, projectId: "demo-basic-chatroom" } : firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+if (useEmulators) {
+  connectAuthEmulator(auth, `http://${window.location.hostname}:9099`, { disableWarnings: true });
+  connectFirestoreEmulator(db, window.location.hostname, 8080);
+}
 
 const authPanel = document.querySelector("#auth-panel");
 const authForm = document.querySelector("#auth-form");
@@ -76,10 +89,16 @@ const settingsDisplayName = document.querySelector("#settings-display-name");
 const settingsCustomStatus = document.querySelector("#settings-custom-status");
 const settingsPhotoUrl = document.querySelector("#settings-photo-url");
 const settingsDarkMode = document.querySelector("#settings-dark-mode");
+const settingsSearchable = document.querySelector("#settings-searchable");
+const settingsSearchableNames = document.querySelector("#settings-searchable-names");
+const settingsFirstName = document.querySelector("#settings-first-name");
+const settingsLastName = document.querySelector("#settings-last-name");
 const profileStatus = document.querySelector("#profile-status");
 const passwordForm = document.querySelector("#password-form");
 const passwordStatus = document.querySelector("#password-status");
 const imageUrlInput = document.querySelector("#image-url");
+const formatPicker = document.querySelector("#format-picker");
+const formatToggle = document.querySelector("#toggle-format");
 const roomDescriptionInput = document.querySelector("#room-description");
 const discoverDialog = document.querySelector("#discover-dialog");
 const discoverStatus = document.querySelector("#discover-status");
@@ -90,6 +109,13 @@ const roomSettingsStatus = document.querySelector("#room-settings-status");
 const roomDetailsForm = document.querySelector("#room-details-form");
 const roomAddForm = document.querySelector("#room-add-form");
 const roomPermissionsForm = document.querySelector("#room-permissions-form");
+const leaveRoomDialog = document.querySelector("#leave-room-dialog");
+const confirmLeaveRoomButton = document.querySelector("#confirm-leave-room");
+const deleteMessageDialog = document.querySelector("#delete-message-dialog");
+const removeMemberDialog = document.querySelector("#remove-member-dialog");
+const dmUsernameInput = document.querySelector("#dm-username");
+const dmSearchStatus = document.querySelector("#dm-search-status");
+const dmSearchResults = document.querySelector("#dm-search-results");
 
 let currentUser = null;
 let currentProfile = null;
@@ -99,12 +125,15 @@ let conversationGeneration = 0;
 let signupInProgress = false;
 let activeConversation = null;
 let activeMessages = [];
+let activeMessagesLoaded = false;
+let unreadAtOpen = new Set();
+let awaitingInitialUnread = false;
+let retryConversationReads = false;
 let replyToMessageId = null;
 let messageUnsubscribe = null;
 let notificationUnsubscribe = null;
 let unreadNotificationUnsubscribe = null;
 let notificationSettingsUnsubscribe = null;
-let profileUnsubscribe = null;
 let discoveryUnsubscribe = null;
 let conversationUnsubscribers = [];
 let discoveredRooms = [];
@@ -116,10 +145,19 @@ let notificationSettingsLoaded = false;
 let unreadNotificationsLoaded = false;
 let markingAllRead = false;
 let updatingMute = false;
+let leavingRoom = false;
+let pendingLeaveRoomId = null;
+let pendingDeleteMessage = null;
+let pendingMemberRemoval = null;
+let removingMember = false;
+let settingsLoadGeneration = 0;
+let settingsDirectoryLoaded = false;
+let settingsDirectoryInitial = null;
+let dmSearchGeneration = 0;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
+const pendingConversationReads = new Set();
 const profileCache = new Map();
-const listedProfileIds = new Set();
 const extraProfileUnsubscribers = new Map();
 const pendingProfiles = new Map();
 const conversationCache = new Map();
@@ -284,11 +322,20 @@ function closeConversation(message) {
   messageUnsubscribe = null;
   activeConversation = null;
   activeMessages = [];
+  activeMessagesLoaded = false;
+  unreadAtOpen.clear();
+  awaitingInitialUnread = false;
   replyToMessageId = null;
+  setFormatPickerOpen(false);
   messagesList.replaceChildren();
   document.querySelector("#empty-state").hidden = false;
   document.querySelector("#conversation-view").hidden = true;
   if (roomSettingsDialog.open) roomSettingsDialog.close();
+  if (leaveRoomDialog.open) leaveRoomDialog.close();
+  if (deleteMessageDialog.open) deleteMessageDialog.close();
+  if (removeMemberDialog.open) removeMemberDialog.close();
+  pendingDeleteMessage = null;
+  pendingMemberRemoval = null;
   syncExtraProfiles();
   updateConversationView();
   renderConversations();
@@ -300,18 +347,15 @@ function clearSessionListeners() {
   notificationUnsubscribe?.();
   unreadNotificationUnsubscribe?.();
   notificationSettingsUnsubscribe?.();
-  profileUnsubscribe?.();
   discoveryUnsubscribe?.();
   conversationUnsubscribers.forEach((unsubscribe) => unsubscribe());
   extraProfileUnsubscribers.forEach((unsubscribe) => unsubscribe());
   extraProfileUnsubscribers.clear();
-  listedProfileIds.clear();
   pendingProfiles.clear();
   messageUnsubscribe = null;
   notificationUnsubscribe = null;
   unreadNotificationUnsubscribe = null;
   notificationSettingsUnsubscribe = null;
-  profileUnsubscribe = null;
   discoveryUnsubscribe = null;
   discoveredRooms = [];
   conversationUnsubscribers = [];
@@ -320,6 +364,12 @@ function clearSessionListeners() {
 function resetSessionView() {
   sessionGeneration++;
   conversationGeneration++;
+  settingsLoadGeneration++;
+  settingsDirectoryLoaded = false;
+  dmSearchGeneration++;
+  dmUsernameInput.value = "";
+  dmSearchResults.replaceChildren();
+  dmSearchStatus.textContent = "";
   clearSessionListeners();
   activeUid = null;
   currentUser = null;
@@ -328,11 +378,20 @@ function resetSessionView() {
   if (settingsDialog.open) settingsDialog.close();
   if (roomSettingsDialog.open) roomSettingsDialog.close();
   if (discoverDialog.open) discoverDialog.close();
+  if (leaveRoomDialog.open) leaveRoomDialog.close();
+  if (deleteMessageDialog.open) deleteMessageDialog.close();
+  if (removeMemberDialog.open) removeMemberDialog.close();
+  pendingDeleteMessage = null;
+  pendingMemberRemoval = null;
   passwordForm.reset();
   imageUrlInput.value = "";
   activeConversation = null;
   activeMessages = [];
+  activeMessagesLoaded = false;
+  unreadAtOpen.clear();
+  awaitingInitialUnread = false;
   replyToMessageId = null;
+  setFormatPickerOpen(false);
   notificationItems = [];
   unreadNotificationItems = [];
   notificationSettingsLoaded = false;
@@ -340,6 +399,8 @@ function resetSessionView() {
   markingAllRead = false;
   updatingMute = false;
   mutedConversations.clear();
+  pendingConversationReads.clear();
+  retryConversationReads = false;
   notificationStatus.textContent = "";
   firstNotificationSnapshot = true;
   profileCache.clear();
@@ -385,29 +446,7 @@ async function activateUser(user) {
     chatApp.hidden = false;
     setStatus("Loading chat…");
 
-    const profiles = await getDocs(query(collection(db, "users"), limit(500)));
-    if (generation !== sessionGeneration) return;
-    profiles.forEach((profile) => {
-      listedProfileIds.add(profile.id);
-      profileCache.set(profile.id, profile.data());
-    });
     profileCache.set(user.uid, currentProfile);
-
-    profileUnsubscribe = onSnapshot(query(collection(db, "users"), limit(500)), (snapshot) => {
-      if (generation !== sessionGeneration) return;
-      listedProfileIds.clear();
-      snapshot.forEach((profile) => {
-        listedProfileIds.add(profile.id);
-        profileCache.set(profile.id, profile.data());
-        if (profile.id === currentUser?.uid) applyProfile(profile.data());
-      });
-      syncExtraProfiles();
-      refreshProfileViews();
-    }, (error) => {
-      if (generation !== sessionGeneration) return;
-      console.error("Could not update profiles:", error);
-      setStatus(`Could not update profiles. ${readableError(error)}`);
-    });
     subscribeToConversations();
     subscribeToNotificationSettings(user.uid);
     syncExtraProfiles();
@@ -440,13 +479,13 @@ function syncExtraProfiles() {
     ...activeMessages.map((message) => message.senderId)
   ]);
   for (const [uid, unsubscribe] of extraProfileUnsubscribers) {
-    if (!needed.has(uid) || listedProfileIds.has(uid)) {
+    if (!needed.has(uid)) {
       unsubscribe();
       extraProfileUnsubscribers.delete(uid);
     }
   }
   for (const uid of needed) {
-    if (listedProfileIds.has(uid) || extraProfileUnsubscribers.has(uid)) continue;
+    if (extraProfileUnsubscribers.has(uid)) continue;
     const unsubscribe = onSnapshot(doc(db, "users", uid), (snapshot) => {
       if (generation !== sessionGeneration) return;
       if (snapshot.exists()) {
@@ -545,6 +584,7 @@ function subscribeToConversations() {
 }
 
 function renderConversations() {
+  const unreadConversations = new Set(unreadNotificationItems.map((item) => item.conversationId));
   const lists = [
     ["#public-rooms", conversationLists.public],
     ["#private-rooms", conversationLists.private],
@@ -562,6 +602,15 @@ function renderConversations() {
       button.textContent = conversationTitle(conversation);
       button.title = button.textContent;
       button.classList.toggle("selected", activeConversation?.id === conversation.id);
+      const unread = unreadNotificationsLoaded && unreadConversations.has(conversation.id);
+      const muted = mutedConversations.has(conversation.id);
+      button.classList.toggle("unread", unread);
+      button.classList.toggle("muted", muted);
+      if (unread || muted) {
+        button.setAttribute("aria-label", `${button.textContent} (${[
+          unread ? "unread messages" : "", muted ? "muted" : ""
+        ].filter(Boolean).join(", ")})`);
+      }
       button.addEventListener("click", () => openConversation(conversation));
       item.append(button);
       list.append(item);
@@ -643,14 +692,13 @@ function renderMessages({ preserveScroll = false } = {}) {
       const deleteButton = document.createElement("button");
       deleteButton.type = "button";
       deleteButton.textContent = "Delete";
-      deleteButton.addEventListener("click", async () => {
-        if (!window.confirm("Delete this message?")) return;
-        try {
-          await deleteDoc(doc(db, "conversations", activeConversation.id, "messages", message.id));
-        } catch (error) {
-          console.error("Could not delete message:", error);
-          setStatus(`Could not delete message. ${readableError(error)}`);
-        }
+      deleteButton.addEventListener("click", () => {
+        pendingDeleteMessage = {
+          conversationId: activeConversation.id,
+          messageId: message.id,
+          generation: sessionGeneration
+        };
+        deleteMessageDialog.showModal();
       });
       actions.append(deleteButton);
     }
@@ -699,10 +747,19 @@ async function openConversation(conversation) {
       throw new Error("Join this room before opening it.");
     }
 
+    if (deleteMessageDialog.open) deleteMessageDialog.close();
+    if (removeMemberDialog.open) removeMemberDialog.close();
+    pendingDeleteMessage = null;
+    pendingMemberRemoval = null;
     messageUnsubscribe?.();
     activeConversation = conversation;
     activeMessages = [];
+    activeMessagesLoaded = false;
+    unreadAtOpen = new Set();
+    awaitingInitialUnread = true;
+    if (unreadNotificationUnsubscribe) subscribeToUnreadNotifications();
     replyToMessageId = null;
+    setFormatPickerOpen(false);
     document.querySelector("#empty-state").hidden = true;
     document.querySelector("#conversation-view").hidden = false;
     updateConversationView();
@@ -716,13 +773,15 @@ async function openConversation(conversation) {
       orderBy("createdAt", "desc"),
       limit(100)
     );
-    messageUnsubscribe = onSnapshot(recentMessages, (snapshot) => {
+    messageUnsubscribe = onSnapshot(recentMessages, { includeMetadataChanges: true }, (snapshot) => {
       if (generation !== sessionGeneration || opening !== conversationGeneration
         || activeConversation?.id !== conversation.id) return;
       activeMessages = snapshot.docs.reverse().map((item) => ({ id: item.id, ...item.data() }));
+      activeMessagesLoaded = !snapshot.metadata.fromCache;
       syncExtraProfiles();
       loadMissingProfiles(activeMessages.map((message) => message.senderId));
       renderMessages();
+      markOpenConversationRead();
       const viewingOnly = activeConversation.type === "room"
         && activeConversation.visibility === "public"
         && !activeConversation.members.includes(currentUser.uid);
@@ -757,12 +816,14 @@ function subscribeToNotificationSettings(uid) {
       if (!notificationUnsubscribe) subscribeToNotifications();
       updateConversationView();
       renderNotifications();
+      renderConversations();
     },
     (error) => {
       console.error("Could not load notification settings:", error);
       notificationSettingsLoaded = false;
       updateConversationView();
       renderNotifications();
+      renderConversations();
       notificationStatus.textContent = `Could not load notification settings. ${readableError(error)}`;
       setStatus(`Could not load notification settings. ${readableError(error)}`);
     }
@@ -794,18 +855,83 @@ function subscribeToNotifications() {
     console.error("Could not load notifications:", error);
     setStatus(`Could not load notifications. ${readableError(error)}`);
   });
-  unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)), (snapshot) => {
+  subscribeToUnreadNotifications();
+}
+
+function subscribeToUnreadNotifications() {
+  unreadNotificationUnsubscribe?.();
+  const notifications = collection(db, "users", currentUser.uid, "notifications");
+  unreadNotificationUnsubscribe = onSnapshot(query(notifications, where("read", "==", false)),
+    { includeMetadataChanges: true }, (snapshot) => {
     unreadNotificationItems = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    if (snapshot.metadata.fromCache && activeConversation) {
+      awaitingInitialUnread = true;
+    } else if (awaitingInitialUnread && activeConversation) {
+      unreadNotificationItems.filter((item) => item.conversationId === activeConversation.id)
+        .forEach((item) => unreadAtOpen.add(item.id));
+      awaitingInitialUnread = false;
+    }
     unreadNotificationsLoaded = true;
     renderNotifications();
+    renderConversations();
+    markOpenConversationRead();
   }, (error) => {
     console.error("Could not load unread notifications:", error);
     unreadNotificationsLoaded = false;
+    awaitingInitialUnread = true;
+    renderConversations();
     notificationCount.textContent = "?";
     markAllReadButton.disabled = true;
     notificationStatus.textContent = `Could not load unread notifications. ${readableError(error)}`;
   });
 }
+
+async function markOpenConversationRead() {
+  if (document.hidden || !currentUser || !activeConversation || !activeMessagesLoaded
+    || !unreadNotificationsLoaded || awaitingInitialUnread) return;
+  const uid = currentUser.uid;
+  const generation = sessionGeneration;
+  const opening = conversationGeneration;
+  const visibleMessageIds = new Set(activeMessages.map((message) => message.id));
+  const unread = unreadNotificationItems.filter((item) => (
+    item.conversationId === activeConversation.id
+      && (unreadAtOpen.has(item.id) || visibleMessageIds.has(item.messageId))
+      && !pendingConversationReads.has(item.id)
+  ));
+  if (!unread.length) return;
+  unread.forEach((item) => pendingConversationReads.add(item.id));
+  try {
+    for (let offset = 0; offset < unread.length; offset += 400) {
+      if (document.hidden || generation !== sessionGeneration || opening !== conversationGeneration
+        || currentUser?.uid !== uid) return;
+      const batch = writeBatch(db);
+      unread.slice(offset, offset + 400).forEach((item) => {
+        batch.update(doc(db, "users", uid, "notifications", item.id), { read: true });
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    console.error("Could not mark conversation notifications as read:", error);
+    if (generation === sessionGeneration && currentUser?.uid === uid) {
+      setStatus(`Could not mark conversation notifications as read. ${readableError(error)}`);
+    }
+  } finally {
+    if (generation === sessionGeneration) {
+      unread.forEach((item) => pendingConversationReads.delete(item.id));
+      if (retryConversationReads) {
+        retryConversationReads = false;
+        markOpenConversationRead();
+      }
+    }
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    if (pendingConversationReads.size) retryConversationReads = true;
+    markOpenConversationRead();
+  }
+});
 
 function renderNotifications() {
   const unreadCount = unreadNotificationItems.filter((item) => !mutedConversations.has(item.conversationId)).length;
@@ -1022,23 +1148,11 @@ function renderRoomSettings() {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "Remove";
-      remove.addEventListener("click", async () => {
-        if (!window.confirm(`Remove ${profileLabel(uid)} from this room?`)) return;
-        remove.disabled = true;
-        try {
-          await changeRoom(room.id, (latest) => {
-            if (!latest.members.includes(uid)) throw new Error("That person is no longer a member.");
-            if (roomRole(latest, uid) !== "member") throw new Error("Demote this person before removing them.");
-            const changes = { members: latest.members.filter((id) => id !== uid) };
-            if (latest.visibility === "public") changes.removedMembers = [...(latest.removedMembers ?? []), uid];
-            return changes;
-          });
-          roomSettingsStatus.textContent = "Member removed.";
-        } catch (error) {
-          console.error("Could not remove member:", error);
-          roomSettingsStatus.textContent = readableError(error);
-          remove.disabled = false;
-        }
+      remove.addEventListener("click", () => {
+        if (removingMember) return;
+        pendingMemberRemoval = { roomId: room.id, uid, generation: sessionGeneration };
+        document.querySelector("#remove-member-prompt").textContent = `Remove ${profileLabel(uid)} from this room?`;
+        removeMemberDialog.showModal();
       });
       item.append(remove);
     }
@@ -1189,28 +1303,77 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#open-settings").addEventListener("click", () => {
+function updateSearchableInputs() {
+  settingsSearchableNames.hidden = !settingsSearchable.checked;
+  settingsFirstName.required = settingsSearchable.checked;
+  settingsLastName.required = settingsSearchable.checked;
+}
+
+settingsSearchable.addEventListener("change", updateSearchableInputs);
+
+document.querySelector("#open-settings").addEventListener("click", async () => {
+  const generation = sessionGeneration;
+  const load = ++settingsLoadGeneration;
+  const uid = currentUser.uid;
   settingsUsername.value = currentProfile.username;
   settingsDisplayName.value = currentProfile.displayName ?? "";
   settingsCustomStatus.value = currentProfile.customStatus ?? "";
   settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
   settingsDarkMode.checked = currentProfile.darkMode ?? false;
-  profileStatus.textContent = "";
+  settingsSearchable.checked = false;
+  settingsSearchable.disabled = true;
+  settingsFirstName.value = "";
+  settingsLastName.value = "";
+  updateSearchableInputs();
+  settingsDirectoryLoaded = false;
+  const saveButton = profileForm.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  profileStatus.textContent = "Loading profile settings…";
   passwordStatus.textContent = "";
   passwordForm.reset();
   settingsDialog.showModal();
+  try {
+    const directory = await getDocFromServer(doc(db, "userDirectory", uid));
+    if (generation !== sessionGeneration || load !== settingsLoadGeneration || !settingsDialog.open) return;
+    settingsDirectoryInitial = directory.exists() ? directory.data() : null;
+    settingsSearchable.checked = directory.exists();
+    settingsSearchable.disabled = false;
+    settingsFirstName.value = directory.exists() ? directory.data().firstName : "";
+    settingsLastName.value = directory.exists() ? directory.data().lastName : "";
+    updateSearchableInputs();
+    settingsDirectoryLoaded = true;
+    saveButton.disabled = false;
+    profileStatus.textContent = "";
+  } catch (error) {
+    if (generation !== sessionGeneration || load !== settingsLoadGeneration || !settingsDialog.open) return;
+    console.error("Could not load directory settings:", error);
+    profileStatus.textContent = `Could not load search settings. Close settings and try again. ${readableError(error)}`;
+  }
 });
 
 document.querySelector("#close-settings").addEventListener("click", () => settingsDialog.close());
-settingsDialog.addEventListener("close", () => passwordForm.reset());
+settingsDialog.addEventListener("close", () => {
+  settingsLoadGeneration++;
+  settingsDirectoryLoaded = false;
+  passwordForm.reset();
+});
 
 profileForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!settingsDirectoryLoaded) {
+    profileStatus.textContent = "Search settings are not loaded. Close settings and try again.";
+    return;
+  }
   const username = normalizeUsername(settingsUsername.value);
   const displayName = settingsDisplayName.value.trim();
   const customStatus = settingsCustomStatus.value.trim();
   const photoUrl = settingsPhotoUrl.value.trim();
   const darkMode = settingsDarkMode.checked;
+  const searchable = settingsSearchable.checked;
+  const firstName = settingsFirstName.value.trim();
+  const lastName = settingsLastName.value.trim();
+  const directoryInitial = settingsDirectoryInitial;
+  const settingsLoad = settingsLoadGeneration;
   if (!validUsername(username)) {
     profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
     return;
@@ -1219,29 +1382,62 @@ profileForm.addEventListener("submit", async (event) => {
     profileStatus.textContent = "Use a display name up to 40 characters, a status up to 100 characters, and a valid HTTPS picture link.";
     return;
   }
+  if (searchable && (!firstName || !lastName || firstName.length > 60 || lastName.length > 60)) {
+    profileStatus.textContent = "Enter a first name and last name, each up to 60 characters, to be searchable.";
+    return;
+  }
 
   const saveButton = profileForm.querySelector('button[type="submit"]');
   saveButton.disabled = true;
   profileStatus.textContent = "Saving…";
   try {
     const uid = currentUser.uid;
+    const generation = sessionGeneration;
     const userRef = doc(db, "users", uid);
+    const directoryRef = doc(db, "userDirectory", uid);
     const updatedProfile = await runTransaction(db, async (transaction) => {
       const userSnapshot = await transaction.get(userRef);
       if (!userSnapshot.exists()) throw new Error("Your chat profile was not found.");
       const previousProfile = userSnapshot.data();
+      const directorySnapshot = await transaction.get(directoryRef);
+      const directoryData = directorySnapshot.exists() ? directorySnapshot.data() : null;
+      if (Boolean(directoryData) !== Boolean(directoryInitial)
+        || (directoryData && ["username", "firstName", "lastName", "firstNameLower", "lastNameLower"]
+          .some((field) => directoryData[field] !== directoryInitial[field]))) {
+        throw new Error("Search settings changed elsewhere. Close settings and reload before saving.");
+      }
+      let newNameRef;
       if (username !== previousProfile.username) {
-        const newNameRef = doc(db, "usernames", username);
+        newNameRef = doc(db, "usernames", username);
         const newNameSnapshot = await transaction.get(newNameRef);
         if (newNameSnapshot.exists()) throw new Error("That username is already taken. Choose another one.");
+      }
+      if (generation !== sessionGeneration || currentUser?.uid !== uid) {
+        throw new Error("Your session changed. Please sign in again.");
+      }
+      if (newNameRef) {
         transaction.set(newNameRef, { uid });
         transaction.delete(doc(db, "usernames", previousProfile.username));
       }
       const changes = { username, displayName, customStatus, photoUrl, darkMode };
       transaction.update(userRef, changes);
+      if (searchable) {
+        transaction.set(directoryRef, {
+          username, firstName, lastName,
+          firstNameLower: firstName.toLowerCase(), lastNameLower: lastName.toLowerCase()
+        });
+      } else if (directorySnapshot.exists()) {
+        transaction.delete(directoryRef);
+      }
       return { ...previousProfile, ...changes };
     });
-    if (currentUser?.uid === uid) {
+    if (generation === sessionGeneration && currentUser?.uid === uid) {
+      if (settingsLoad === settingsLoadGeneration) {
+        settingsDirectoryInitial = searchable ? {
+          username, firstName, lastName,
+          firstNameLower: firstName.toLowerCase(), lastNameLower: lastName.toLowerCase()
+        } : null;
+      }
       applyProfile(updatedProfile);
       renderConversations();
       if (activeConversation) renderMessages({ preserveScroll: true });
@@ -1251,7 +1447,7 @@ profileForm.addEventListener("submit", async (event) => {
     console.error("Could not save profile:", error);
     profileStatus.textContent = readableError(error);
   } finally {
-    saveButton.disabled = false;
+    saveButton.disabled = !settingsDirectoryLoaded;
   }
 });
 
@@ -1397,6 +1593,43 @@ document.querySelector("#open-room-settings").addEventListener("click", async ()
   }
 });
 document.querySelector("#close-room-settings").addEventListener("click", () => roomSettingsDialog.close());
+roomSettingsDialog.addEventListener("close", () => {
+  pendingMemberRemoval = null;
+  if (removeMemberDialog.open) removeMemberDialog.close();
+});
+document.querySelector("#cancel-remove-member").addEventListener("click", () => {
+  pendingMemberRemoval = null;
+  removeMemberDialog.close();
+});
+document.querySelector("#confirm-remove-member").addEventListener("click", async () => {
+  const pending = pendingMemberRemoval;
+  pendingMemberRemoval = null;
+  removeMemberDialog.close();
+  if (!pending || pending.generation !== sessionGeneration || removingMember
+    || !roomSettingsDialog.open || activeConversation?.id !== pending.roomId) return;
+  removingMember = true;
+  roomSettingsStatus.textContent = "Removing member…";
+  try {
+    await changeRoom(pending.roomId, (latest) => {
+      if (!canManageRoom(latest, "removeMembers")) throw new Error("You cannot remove members.");
+      if (!latest.members.includes(pending.uid)) throw new Error("That person is no longer a member.");
+      if (roomRole(latest, pending.uid) !== "member") throw new Error("Demote this person before removing them.");
+      const changes = { members: latest.members.filter((id) => id !== pending.uid) };
+      if (latest.visibility === "public") changes.removedMembers = [...(latest.removedMembers ?? []), pending.uid];
+      return changes;
+    });
+    if (pending.generation === sessionGeneration && activeConversation?.id === pending.roomId) {
+      roomSettingsStatus.textContent = "Member removed.";
+    }
+  } catch (error) {
+    console.error("Could not remove member:", error);
+    if (pending.generation === sessionGeneration && activeConversation?.id === pending.roomId) {
+      roomSettingsStatus.textContent = readableError(error);
+    }
+  } finally {
+    removingMember = false;
+  }
+});
 
 roomDetailsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1479,14 +1712,51 @@ roomPermissionsForm.addEventListener("submit", async (event) => {
   }
 });
 
-document.querySelector("#leave-room").addEventListener("click", async () => {
+document.querySelector("#leave-room").addEventListener("click", () => {
   const room = activeConversation;
-  if (!room || room.type !== "room") return;
+  if (!room || room.type !== "room" || leavingRoom) return;
   if (roomOwners(room).includes(currentUser.uid) && roomOwners(room).length === 1) {
     setStatus("Make another member an owner before you leave this room.");
     return;
   }
-  if (!window.confirm(`Leave ${room.name}?`)) return;
+  pendingLeaveRoomId = room.id;
+  document.querySelector("#leave-room-prompt").textContent = `Leave ${room.name}?`;
+  leaveRoomDialog.showModal();
+});
+
+document.querySelector("#cancel-delete-message").addEventListener("click", () => {
+  pendingDeleteMessage = null;
+  deleteMessageDialog.close();
+});
+document.querySelector("#confirm-delete-message").addEventListener("click", async () => {
+  const pending = pendingDeleteMessage;
+  pendingDeleteMessage = null;
+  deleteMessageDialog.close();
+  if (!pending || pending.generation !== sessionGeneration
+    || activeConversation?.id !== pending.conversationId) return;
+  try {
+    await deleteDoc(doc(db, "conversations", pending.conversationId, "messages", pending.messageId));
+  } catch (error) {
+    console.error("Could not delete message:", error);
+    if (pending.generation === sessionGeneration) {
+      setStatus(`Could not delete message. ${readableError(error)}`);
+    }
+  }
+});
+
+document.querySelector("#cancel-leave-room").addEventListener("click", () => {
+  pendingLeaveRoomId = null;
+  leaveRoomDialog.close();
+});
+confirmLeaveRoomButton.addEventListener("click", async () => {
+  const room = activeConversation;
+  const roomId = pendingLeaveRoomId;
+  pendingLeaveRoomId = null;
+  leaveRoomDialog.close();
+  if (!room || room.type !== "room" || room.id !== roomId || leavingRoom) return;
+  leavingRoom = true;
+  document.querySelector("#leave-room").disabled = true;
+  setStatus("Leaving room…");
   try {
     await changeRoom(room.id, (latest) => {
       if (!latest.members.includes(currentUser.uid)) throw new Error("You are no longer a member.");
@@ -1504,6 +1774,9 @@ document.querySelector("#leave-room").addEventListener("click", async () => {
   } catch (error) {
     console.error("Could not leave room:", error);
     setStatus(`Could not leave room. ${readableError(error)}`);
+  } finally {
+    leavingRoom = false;
+    document.querySelector("#leave-room").disabled = false;
   }
 });
 
@@ -1583,9 +1856,66 @@ roomForm.addEventListener("submit", async (event) => {
   }
 });
 
+dmUsernameInput.addEventListener("input", () => {
+  dmSearchGeneration++;
+  dmSearchResults.replaceChildren();
+  dmSearchStatus.textContent = "";
+});
+
+document.querySelector("#dm-search").addEventListener("click", async () => {
+  const search = dmUsernameInput.value.trim().toLowerCase();
+  const generation = sessionGeneration;
+  const searchId = ++dmSearchGeneration;
+  dmSearchResults.replaceChildren();
+  if (!search) {
+    dmSearchStatus.textContent = "Enter a username or name to search.";
+    return;
+  }
+  dmSearchStatus.textContent = "Searching…";
+  try {
+    const directory = collection(db, "userDirectory");
+    const results = await Promise.all(["username", "firstNameLower", "lastNameLower"].map((field) => (
+      getDocsFromServer(query(
+        directory, orderBy(field), startAt(search), endAt(`${search}\u{10ffff}`), limit(10)
+      ))
+    )));
+    if (generation !== sessionGeneration || searchId !== dmSearchGeneration) return;
+    const matches = new Map();
+    for (const result of results) {
+      for (const entry of result.docs) {
+        if (entry.id !== currentUser.uid) matches.set(entry.id, entry.data());
+      }
+    }
+    const users = [...matches.values()]
+      .sort((a, b) => a.username.localeCompare(b.username))
+      .slice(0, 10);
+    for (const user of users) {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `${user.firstName} ${user.lastName} (@${user.username})`;
+      button.addEventListener("click", () => {
+        dmUsernameInput.value = user.username;
+        dmSearchGeneration++;
+        dmSearchResults.replaceChildren();
+        dmSearchStatus.textContent = `Selected @${user.username}. Choose Start DM.`;
+      });
+      item.append(button);
+      dmSearchResults.append(item);
+    }
+    dmSearchStatus.textContent = users.length
+      ? "Select a person, then choose Start DM. Showing up to 10 matches."
+      : "No searchable users found. You can still enter an exact username.";
+  } catch (error) {
+    if (generation !== sessionGeneration || searchId !== dmSearchGeneration) return;
+    console.error("Could not search people:", error);
+    dmSearchStatus.textContent = `Could not search people. ${readableError(error)}`;
+  }
+});
+
 document.querySelector("#dm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const username = normalizeUsername(document.querySelector("#dm-username").value);
+  const username = normalizeUsername(dmUsernameInput.value);
   if (!validUsername(username)) {
     setStatus("Enter a username containing 3–20 lowercase letters, numbers, or underscores.");
     return;
@@ -1623,7 +1953,10 @@ document.querySelector("#dm-form").addEventListener("submit", async (event) => {
         return { id: conversationRef.id, ...data };
       });
     }
-    document.querySelector("#dm-username").value = "";
+    dmUsernameInput.value = "";
+    dmSearchGeneration++;
+    dmSearchResults.replaceChildren();
+    dmSearchStatus.textContent = "";
     await openConversation(conversation);
   } catch (error) {
     console.error("Could not start DM:", error);
@@ -1636,13 +1969,22 @@ document.querySelector("#cancel-reply").addEventListener("click", () => {
   renderReplyPreview();
 });
 
-document.querySelectorAll("[data-emoji]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const start = messageInput.selectionStart;
-    const end = messageInput.selectionEnd;
-    messageInput.setRangeText(button.dataset.emoji, start, end, "end");
-    messageInput.focus();
-  });
+function setFormatPickerOpen(open) {
+  formatPicker.hidden = !open;
+  formatToggle.setAttribute("aria-expanded", String(open));
+}
+
+formatToggle.addEventListener("click", () => setFormatPickerOpen(formatPicker.hidden));
+document.addEventListener("click", (event) => {
+  if (event.target !== formatToggle && !formatPicker.contains(event.target)) {
+    setFormatPickerOpen(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !formatPicker.hidden) {
+    setFormatPickerOpen(false);
+    formatToggle.focus();
+  }
 });
 
 document.querySelectorAll("[data-format]").forEach((button) => {
