@@ -2,6 +2,46 @@
 
 A small, real-time chat page that you can host on Firebase and embed in Google Sites.
 
+## Deploy and check the login fix
+
+The fix is in the code, but the live site will not use it until you deploy it.
+
+1. Open a terminal in the `basic-chatroom` folder containing the updated `app.js`.
+2. If the Firebase CLI is not installed, install it with:
+
+   ```sh
+   npm install -g firebase-tools
+   ```
+
+3. Sign in with a Google account that has access to the Firebase project:
+
+   ```sh
+   firebase login
+   ```
+
+4. In the [Firebase Console](https://console.firebase.google.com/), select
+   `basic-chatroom1987`. Under **Build → Authentication → Sign-in method**,
+   make sure **Email/Password** is enabled. Under **Build → Firestore Database**,
+   make sure a database exists.
+5. Deploy the updated site:
+
+   ```sh
+   firebase deploy --only hosting --project basic-chatroom1987
+   ```
+
+6. Open [the chatroom](https://basic-chatroom1987.web.app/) and refresh the
+   page. Try signing in, or create an account with an email, a unique username,
+   and a passcode of at least 10 characters. If you create an account, sign out
+   and sign back in to check both flows.
+7. If it still fails, note the message shown on the page and check the browser
+   console. A permissions error may mean the Firestore rules have not been
+   deployed. Review `firestore.rules` and `firestore.indexes.json` first, then
+   deploy them if they are the rules and indexes you want for this project:
+
+   ```sh
+   firebase deploy --only firestore --project basic-chatroom1987
+   ```
+
 ## Set up Firebase
 
 1. Create or open a project at [Firebase Console](https://console.firebase.google.com/).
@@ -9,7 +49,7 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
 3. Click the gear next to **Project Overview**, choose **Project settings**, then stay on the **General** tab.
 4. Scroll to **Your apps**. Click the **Web** icon (`</>`), enter an app nickname such as `Basic Chatroom`, and click **Register app**. You do not need to check the Firebase Hosting option here; deployment below sets up Hosting.
 5. Firebase will show a **Firebase SDK setup and configuration** screen. Find the `firebaseConfig` object (choose the **Config** option if Firebase offers SDK setup choices) and copy its values. If you already registered the web app, you can get this again from **Project settings → General → Your apps** by selecting that app.
-6. In `index.html`, replace the matching values in the existing `firebaseConfig` object:
+6. In `app.js`, replace the matching values in the existing `firebaseConfig` object:
 
    - `apiKey`: copy `apiKey`
    - `authDomain`: copy `authDomain`
@@ -34,6 +74,11 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
    ```
 
 Firebase prints a Hosting URL after deployment.
+
+If sign-in or account creation fails after deployment, check the message on the
+page and the browser console. Confirm that Email/Password sign-in is enabled,
+Firestore exists, and the current site and Firestore rules have been deployed
+to the same Firebase project. Redeploy after changing the code or rules.
 
 ## Using the chat
 
