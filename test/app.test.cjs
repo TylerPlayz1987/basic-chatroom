@@ -56,6 +56,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   const listeners = [];
   const emulatorCalls = [];
   let unreadFetchError = null;
+  let deleteError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
   const snapshot = (key) => ({ exists: () => docs.has(key), data: () => docs.get(key) });
@@ -103,7 +104,10 @@ function createApp(location = { hostname: "localhost", search: "" }) {
       return () => { listener.closed = true; };
     },
     setDoc: async (key, value) => docs.set(key, value),
-    deleteDoc: async (key) => docs.delete(key),
+    deleteDoc: async (key) => {
+      if (deleteError) throw deleteError;
+      docs.delete(key);
+    },
     serverTimestamp: () => "timestamp",
     runTransaction: async (db, callback) => {
       const writes = [];
@@ -152,7 +156,8 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   return {
     context, docs, batches, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
-    failUnreadFetch(error) { unreadFetchError = error; }
+    failUnreadFetch(error) { unreadFetchError = error; },
+    failDelete(error) { deleteError = error; }
   };
 }
 
@@ -287,6 +292,57 @@ test("image-only messages accept HTTPS links and reject unsafe links", async () 
   assert.equal(app.batches[0][0].value.imageUrl, "https://example.com/image.png");
 });
 
+test("message deletion uses an in-page confirmation and reports failures", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  const path = "conversations/room/messages/one";
+  app.docs.set(path, { senderId: "alice", text: "Hello" });
+  const listener = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  listener.next({ docs: [
+    { id: "other", data: () => ({ senderId: "bob", text: "Other" }) },
+    { id: "one", data: () => ({ senderId: "alice", text: "Hello" }) }
+  ] });
+  const [own, other] = app.element("#messages").children;
+  const ownActions = own.children.find((child) => child.className === "message-actions");
+  const otherActions = other.children.find((child) => child.className === "message-actions");
+  const deleteButton = ownActions.children.find((child) => child.textContent === "Delete");
+  assert.ok(deleteButton);
+  assert.equal(otherActions.children.some((child) => child.textContent === "Delete"), false);
+
+  deleteButton.handlers.click();
+  assert.equal(app.element("#delete-message-dialog").open, true);
+  app.element("#cancel-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+
+  deleteButton.handlers.click();
+  app.failDelete(new Error("Server unavailable"));
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+  assert.match(app.element("#status").textContent, /Could not delete message.*Server unavailable/);
+
+  app.failDelete(null);
+  deleteButton.handlers.click();
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), false);
+});
+
+test("switching conversations cancels a pending message deletion", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice"] });
+  const path = "conversations/room/messages/one";
+  app.docs.set(path, { senderId: "alice", text: "Hello" });
+  const listener = app.listeners.find((item) => item.target.base?.path === "conversations/room/messages");
+  listener.next({ docs: [{ id: "one", data: () => ({ senderId: "alice", text: "Hello" }) }] });
+  const actions = app.element("#messages").children[0].children.find((child) => child.className === "message-actions");
+  actions.children.find((child) => child.textContent === "Delete").handlers.click();
+  await app.context.openConversation({ id: "other", type: "room", name: "Other", members: ["alice"] });
+  assert.equal(app.element("#delete-message-dialog").open, false);
+  await app.element("#confirm-delete-message").handlers.click();
+  assert.equal(app.docs.has(path), true);
+});
+
 test("the last owner must promote another member before leaving", async () => {
   const app = createApp();
   await signIn(app);
@@ -329,6 +385,47 @@ test("leaving a room uses an in-page confirmation and removes the member's admin
   assert.equal(app.docs.get("conversations/room").admins.includes("alice"), false);
   assert.equal(app.element("#conversation-view").hidden, true);
   assert.match(app.element("#status").textContent, /left the room/);
+});
+
+test("removing a member uses an in-page confirmation and preserves rejoin rules", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "public", name: "Room",
+    createdBy: "alice", members: ["alice", "bob"], removedMembers: []
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#open-room-settings").handlers.click();
+  const member = app.element("#room-members").children[1];
+  const remove = member.children.find((child) => child.textContent === "Remove");
+  remove.handlers.click();
+  assert.equal(app.element("#remove-member-dialog").open, true);
+  app.element("#cancel-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), true);
+  remove.handlers.click();
+  await app.element("#confirm-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), false);
+  assert.equal(app.docs.get("conversations/room").removedMembers.includes("bob"), true);
+  assert.equal(app.element("#room-settings-status").textContent, "Member removed.");
+});
+
+test("member removal rechecks the member's role before making changes", async () => {
+  const app = createApp();
+  await signIn(app);
+  const room = {
+    id: "room", type: "room", visibility: "private", name: "Room",
+    createdBy: "alice", members: ["alice", "bob"], admins: []
+  };
+  app.docs.set("conversations/room", room);
+  await app.context.openConversation(room);
+  await app.element("#open-room-settings").handlers.click();
+  const member = app.element("#room-members").children[1];
+  member.children.find((child) => child.textContent === "Remove").handlers.click();
+  app.docs.set("conversations/room", { ...room, admins: ["bob"] });
+  await app.element("#confirm-remove-member").handlers.click();
+  assert.equal(app.docs.get("conversations/room").members.includes("bob"), true);
+  assert.match(app.element("#room-settings-status").textContent, /Demote this person/);
 });
 
 test("a removed public member requests reentry instead of joining", async () => {

@@ -59,8 +59,11 @@ Use two test accounts in separate browsers or an incognito window.
 - [ ] Confirm one account's mute settings do not change the other account's.
 - [ ] Confirm room discovery, joining, room settings, and sending messages still
       work. A removed public-room member should still need approval to rejoin.
+- [ ] In room settings, cancel removing a member, then confirm removal.
 - [ ] Leave a room as a member or admin and confirm it disappears from the room
       list. Confirm the last owner must promote another member before leaving.
+- [ ] Cancel deleting one of your messages, then delete it and confirm it
+      disappears for both accounts. You cannot delete someone else's message.
 
 ## Test locally without deploying
 

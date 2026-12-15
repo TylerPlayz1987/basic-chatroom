@@ -318,6 +318,10 @@ test("Firestore rules protect username changes and permit valid image messages",
     }, { timestamp: true })
   ]);
   assert.equal(result.status, 200, result.body);
+  result = await commit(token("bob"), [{ delete: `${root}/conversations/room/messages/text` }]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(alice, [{ delete: `${root}/conversations/room/messages/text` }]);
+  assert.equal(result.status, 200, result.body);
   result = await commit(alice, [
     update("conversations/room/messages/bad", {
       ...message, imageUrl: "data:text/html,bad"

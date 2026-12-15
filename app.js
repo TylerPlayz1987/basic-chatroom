@@ -102,6 +102,8 @@ const roomAddForm = document.querySelector("#room-add-form");
 const roomPermissionsForm = document.querySelector("#room-permissions-form");
 const leaveRoomDialog = document.querySelector("#leave-room-dialog");
 const confirmLeaveRoomButton = document.querySelector("#confirm-leave-room");
+const deleteMessageDialog = document.querySelector("#delete-message-dialog");
+const removeMemberDialog = document.querySelector("#remove-member-dialog");
 
 let currentUser = null;
 let currentProfile = null;
@@ -130,6 +132,9 @@ let markingAllRead = false;
 let updatingMute = false;
 let leavingRoom = false;
 let pendingLeaveRoomId = null;
+let pendingDeleteMessage = null;
+let pendingMemberRemoval = null;
+let removingMember = false;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
 const profileCache = new Map();
@@ -304,6 +309,10 @@ function closeConversation(message) {
   document.querySelector("#conversation-view").hidden = true;
   if (roomSettingsDialog.open) roomSettingsDialog.close();
   if (leaveRoomDialog.open) leaveRoomDialog.close();
+  if (deleteMessageDialog.open) deleteMessageDialog.close();
+  if (removeMemberDialog.open) removeMemberDialog.close();
+  pendingDeleteMessage = null;
+  pendingMemberRemoval = null;
   syncExtraProfiles();
   updateConversationView();
   renderConversations();
@@ -344,6 +353,10 @@ function resetSessionView() {
   if (roomSettingsDialog.open) roomSettingsDialog.close();
   if (discoverDialog.open) discoverDialog.close();
   if (leaveRoomDialog.open) leaveRoomDialog.close();
+  if (deleteMessageDialog.open) deleteMessageDialog.close();
+  if (removeMemberDialog.open) removeMemberDialog.close();
+  pendingDeleteMessage = null;
+  pendingMemberRemoval = null;
   passwordForm.reset();
   imageUrlInput.value = "";
   activeConversation = null;
@@ -659,14 +672,13 @@ function renderMessages({ preserveScroll = false } = {}) {
       const deleteButton = document.createElement("button");
       deleteButton.type = "button";
       deleteButton.textContent = "Delete";
-      deleteButton.addEventListener("click", async () => {
-        if (!window.confirm("Delete this message?")) return;
-        try {
-          await deleteDoc(doc(db, "conversations", activeConversation.id, "messages", message.id));
-        } catch (error) {
-          console.error("Could not delete message:", error);
-          setStatus(`Could not delete message. ${readableError(error)}`);
-        }
+      deleteButton.addEventListener("click", () => {
+        pendingDeleteMessage = {
+          conversationId: activeConversation.id,
+          messageId: message.id,
+          generation: sessionGeneration
+        };
+        deleteMessageDialog.showModal();
       });
       actions.append(deleteButton);
     }
@@ -715,6 +727,10 @@ async function openConversation(conversation) {
       throw new Error("Join this room before opening it.");
     }
 
+    if (deleteMessageDialog.open) deleteMessageDialog.close();
+    if (removeMemberDialog.open) removeMemberDialog.close();
+    pendingDeleteMessage = null;
+    pendingMemberRemoval = null;
     messageUnsubscribe?.();
     activeConversation = conversation;
     activeMessages = [];
@@ -1038,23 +1054,11 @@ function renderRoomSettings() {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "Remove";
-      remove.addEventListener("click", async () => {
-        if (!window.confirm(`Remove ${profileLabel(uid)} from this room?`)) return;
-        remove.disabled = true;
-        try {
-          await changeRoom(room.id, (latest) => {
-            if (!latest.members.includes(uid)) throw new Error("That person is no longer a member.");
-            if (roomRole(latest, uid) !== "member") throw new Error("Demote this person before removing them.");
-            const changes = { members: latest.members.filter((id) => id !== uid) };
-            if (latest.visibility === "public") changes.removedMembers = [...(latest.removedMembers ?? []), uid];
-            return changes;
-          });
-          roomSettingsStatus.textContent = "Member removed.";
-        } catch (error) {
-          console.error("Could not remove member:", error);
-          roomSettingsStatus.textContent = readableError(error);
-          remove.disabled = false;
-        }
+      remove.addEventListener("click", () => {
+        if (removingMember) return;
+        pendingMemberRemoval = { roomId: room.id, uid, generation: sessionGeneration };
+        document.querySelector("#remove-member-prompt").textContent = `Remove ${profileLabel(uid)} from this room?`;
+        removeMemberDialog.showModal();
       });
       item.append(remove);
     }
@@ -1413,6 +1417,43 @@ document.querySelector("#open-room-settings").addEventListener("click", async ()
   }
 });
 document.querySelector("#close-room-settings").addEventListener("click", () => roomSettingsDialog.close());
+roomSettingsDialog.addEventListener("close", () => {
+  pendingMemberRemoval = null;
+  if (removeMemberDialog.open) removeMemberDialog.close();
+});
+document.querySelector("#cancel-remove-member").addEventListener("click", () => {
+  pendingMemberRemoval = null;
+  removeMemberDialog.close();
+});
+document.querySelector("#confirm-remove-member").addEventListener("click", async () => {
+  const pending = pendingMemberRemoval;
+  pendingMemberRemoval = null;
+  removeMemberDialog.close();
+  if (!pending || pending.generation !== sessionGeneration || removingMember
+    || !roomSettingsDialog.open || activeConversation?.id !== pending.roomId) return;
+  removingMember = true;
+  roomSettingsStatus.textContent = "Removing member…";
+  try {
+    await changeRoom(pending.roomId, (latest) => {
+      if (!canManageRoom(latest, "removeMembers")) throw new Error("You cannot remove members.");
+      if (!latest.members.includes(pending.uid)) throw new Error("That person is no longer a member.");
+      if (roomRole(latest, pending.uid) !== "member") throw new Error("Demote this person before removing them.");
+      const changes = { members: latest.members.filter((id) => id !== pending.uid) };
+      if (latest.visibility === "public") changes.removedMembers = [...(latest.removedMembers ?? []), pending.uid];
+      return changes;
+    });
+    if (pending.generation === sessionGeneration && activeConversation?.id === pending.roomId) {
+      roomSettingsStatus.textContent = "Member removed.";
+    }
+  } catch (error) {
+    console.error("Could not remove member:", error);
+    if (pending.generation === sessionGeneration && activeConversation?.id === pending.roomId) {
+      roomSettingsStatus.textContent = readableError(error);
+    }
+  } finally {
+    removingMember = false;
+  }
+});
 
 roomDetailsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1505,6 +1546,26 @@ document.querySelector("#leave-room").addEventListener("click", () => {
   pendingLeaveRoomId = room.id;
   document.querySelector("#leave-room-prompt").textContent = `Leave ${room.name}?`;
   leaveRoomDialog.showModal();
+});
+
+document.querySelector("#cancel-delete-message").addEventListener("click", () => {
+  pendingDeleteMessage = null;
+  deleteMessageDialog.close();
+});
+document.querySelector("#confirm-delete-message").addEventListener("click", async () => {
+  const pending = pendingDeleteMessage;
+  pendingDeleteMessage = null;
+  deleteMessageDialog.close();
+  if (!pending || pending.generation !== sessionGeneration
+    || activeConversation?.id !== pending.conversationId) return;
+  try {
+    await deleteDoc(doc(db, "conversations", pending.conversationId, "messages", pending.messageId));
+  } catch (error) {
+    console.error("Could not delete message:", error);
+    if (pending.generation === sessionGeneration) {
+      setStatus(`Could not delete message. ${readableError(error)}`);
+    }
+  }
 });
 
 document.querySelector("#cancel-leave-room").addEventListener("click", () => {
