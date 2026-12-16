@@ -87,6 +87,7 @@ const profileForm = document.querySelector("#profile-form");
 const settingsUsername = document.querySelector("#settings-username");
 const settingsDisplayName = document.querySelector("#settings-display-name");
 const settingsCustomStatus = document.querySelector("#settings-custom-status");
+const settingsShowStatusOnName = document.querySelector("#settings-show-status-on-name");
 const settingsBio = document.querySelector("#settings-bio");
 const settingsPhotoUrl = document.querySelector("#settings-photo-url");
 const settingsDarkMode = document.querySelector("#settings-dark-mode");
@@ -205,9 +206,12 @@ function readableError(error) {
     "auth/app-not-authorized": "This app is not authorized to use Firebase Authentication. Check the API key restrictions.",
     "auth/web-storage-unsupported": "Browser storage is blocked. Allow site data or open the hosted site directly.",
     "permission-denied": "You do not have permission to do that. Check that the Firestore rules are deployed.",
+    "resource-exhausted": "Firebase reported a usage limit (resource-exhausted). Ask the site owner to check Firestore usage and quotas.",
     "unavailable": "Could not reach Firebase. Check your connection and try again."
   };
-  return messages[error.code] ?? error.message ?? "Something went wrong. Check the browser console for details.";
+  return messages[error.code] ?? (error.code
+    ? `${error.message || "Something went wrong."} (Error code: ${error.code})`
+    : error.message ?? "Something went wrong. Check the browser console for details.");
 }
 
 function normalizeUsername(value) {
@@ -299,7 +303,15 @@ function profileName(uid) {
 function profileLabel(uid) {
   const profile = profileCache.get(uid);
   const name = profile?.displayName ? `${profile.displayName} (@${profile.username})` : `@${profileName(uid)}`;
-  return profile?.customStatus ? `${name} — ${profile.customStatus}` : name;
+  return profile?.customStatus && profile.showStatusOnName !== false ? `${name} — ${profile.customStatus}` : name;
+}
+
+function formatMessageTime(date, now = new Date()) {
+  const day = (value) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  const dayDifference = (day(now) - day(date)) / 86400000;
+  const label = dayDifference === 0 ? "Today" : dayDifference === 1 ? "Yesterday"
+    : date.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  return `${label} at ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
 
 async function showProfile(uid) {
@@ -768,11 +780,9 @@ function renderMessages({ preserveScroll = false } = {}) {
     name.addEventListener("click", () => showProfile(message.senderId));
     heading.append(name);
     if (message.createdAt) {
-      time.dateTime = message.createdAt.toDate().toISOString();
-      time.textContent = message.createdAt.toDate().toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit"
-      });
+      const date = message.createdAt.toDate();
+      time.dateTime = date.toISOString();
+      time.textContent = formatMessageTime(date);
       heading.append(time);
     }
 
@@ -1477,6 +1487,7 @@ document.querySelector("#open-settings").addEventListener("click", async () => {
   settingsUsername.value = currentProfile.username;
   settingsDisplayName.value = currentProfile.displayName ?? "";
   settingsCustomStatus.value = currentProfile.customStatus ?? "";
+  settingsShowStatusOnName.checked = currentProfile.showStatusOnName !== false;
   settingsBio.value = currentProfile.bio ?? "";
   settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
   settingsDarkMode.checked = currentProfile.darkMode ?? false;
@@ -1528,6 +1539,7 @@ profileForm.addEventListener("submit", async (event) => {
   const username = normalizeUsername(settingsUsername.value);
   const displayName = settingsDisplayName.value.trim();
   const customStatus = settingsCustomStatus.value.trim();
+  const showStatusOnName = settingsShowStatusOnName.checked;
   const bio = settingsBio.value.trim();
   const photoUrl = settingsPhotoUrl.value.trim();
   const darkMode = settingsDarkMode.checked;
@@ -1586,13 +1598,18 @@ profileForm.addEventListener("submit", async (event) => {
         transaction.set(newNameRef, { uid });
         transaction.delete(doc(db, "usernames", previousProfile.username));
       }
-      const changes = { username, displayName, customStatus, bio, photoUrl, darkMode, colorTheme };
-      transaction.update(userRef, changes);
+      const changes = { username, displayName, customStatus, showStatusOnName, bio, photoUrl, darkMode, colorTheme };
+      if (Object.entries(changes).some(([field, value]) => previousProfile[field] !== value)) {
+        transaction.update(userRef, changes);
+      }
       if (searchable) {
-        transaction.set(directoryRef, {
+        const directoryChanges = {
           username, firstName, lastName,
           firstNameLower: firstName.toLowerCase(), lastNameLower: lastName.toLowerCase()
-        });
+        };
+        if (!directoryData || Object.entries(directoryChanges).some(([field, value]) => directoryData[field] !== value)) {
+          transaction.set(directoryRef, directoryChanges);
+        }
       } else if (directorySnapshot.exists()) {
         transaction.delete(directoryRef);
       }

@@ -254,6 +254,16 @@ test("Firestore rules protect username changes and permit valid image messages",
     update("users/alice", { customStatus: "Making a chatroom" }, { mask: true })
   ]);
   assert.equal(result.status, 200, result.body);
+  for (const visible of [false, true]) {
+    result = await commit(alice, [
+      update("users/alice", { showStatusOnName: visible }, { mask: true })
+    ]);
+    assert.equal(result.status, 200, result.body);
+  }
+  result = await commit(alice, [
+    update("users/alice", { showStatusOnName: "false" }, { mask: true })
+  ]);
+  assert.equal(result.status, 403, result.body);
   result = await commit(alice, [
     update("users/alice", { customStatus: "x".repeat(101) }, { mask: true })
   ]);

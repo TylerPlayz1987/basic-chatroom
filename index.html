@@ -87,6 +87,31 @@
         opacity: 0.6;
       }
 
+      .status-switch {
+        appearance: none;
+        width: 44px;
+        height: 24px;
+        padding: 2px;
+        border: 0;
+        border-radius: 12px;
+        background: #74777b;
+        cursor: pointer;
+      }
+
+      .status-switch::before {
+        content: "";
+        display: block;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: white;
+        transition: transform 0.15s;
+      }
+
+      .status-switch:checked { background: var(--accent); }
+      .status-switch:checked::before { transform: translateX(20px); }
+      .status-switch:focus-visible { outline: 2px solid var(--accent-link); outline-offset: 2px; }
+
       [hidden] {
         display: none !important;
       }
@@ -902,6 +927,10 @@
         <label>Custom status (optional)
           <input id="settings-custom-status" maxlength="100" placeholder="What are you up to?">
         </label>
+        <label class="checkbox-label">
+          <input id="settings-show-status-on-name" class="status-switch" type="checkbox" role="switch"> Show status beside my name
+        </label>
+        <p>Your status is still visible in your profile when this is off.</p>
         <label>Bio (optional, visible to signed-in users)
           <textarea id="settings-bio" maxlength="300"></textarea>
         </label>

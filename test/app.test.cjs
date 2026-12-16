@@ -62,6 +62,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   const user = { uid: "alice", email: "alice@example.com" };
   const auth = { currentUser: null };
   const batches = [];
+  const transactionWrites = [];
   const passwordCalls = [];
   const listeners = [];
   const emulatorCalls = [];
@@ -69,6 +70,7 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   let directoryReadError = null;
   let deleteError = null;
   let batchError = null;
+  let transactionError = null;
   let reauthenticate = async () => {};
   let nextId = 0;
   const snapshot = (key) => ({
@@ -151,14 +153,16 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     },
     serverTimestamp: () => "timestamp",
     runTransaction: async (db, callback) => {
+      if (transactionError) throw transactionError;
       const writes = [];
       const result = await callback({
         get: async (key) => snapshot(key),
-        set: (key, value) => writes.push(() => docs.set(key, value)),
-        update: (key, value) => writes.push(() => docs.set(key, { ...docs.get(key), ...value })),
-        delete: (key) => writes.push(() => docs.delete(key))
+        set: (key, value) => writes.push({ key, apply: () => docs.set(key, value) }),
+        update: (key, value) => writes.push({ key, apply: () => docs.set(key, { ...docs.get(key), ...value }) }),
+        delete: (key) => writes.push({ key, apply: () => docs.delete(key) })
       });
-      writes.forEach((write) => write());
+      writes.forEach((write) => write.apply());
+      transactionWrites.push(writes.map((write) => write.key));
       return result;
     },
     writeBatch: () => {
@@ -198,12 +202,13 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   });
   vm.runInContext(source, context);
   return {
-    context, docs, batches, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
+    context, docs, batches, transactionWrites, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; },
     failDirectoryRead(error) { directoryReadError = error; },
     failDelete(error) { deleteError = error; },
-    failBatch(error) { batchError = error; }
+    failBatch(error) { batchError = error; },
+    failTransaction(error) { transactionError = error; }
   };
 }
 
@@ -282,6 +287,70 @@ test("profile changes reserve the new username and reject a taken name", async (
   assert.match(app.element("#profile-status").textContent, /already taken/);
   assert.equal(app.docs.get("users/alice").username, "new_name");
   assert.equal(app.docs.get("usernames/bob").uid, "bob");
+});
+
+test("status visibility defaults on and can be saved off without hiding profile details", async () => {
+  const app = createApp();
+  await signIn(app);
+  await app.element("#open-settings").handlers.click();
+  assert.equal(app.element("#settings-show-status-on-name").checked, true);
+  app.element("#settings-custom-status").value = "Away";
+  app.element("#settings-show-status-on-name").checked = false;
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.docs.get("users/alice").showStatusOnName, false);
+  assert.doesNotMatch(app.element("#current-user").textContent, /Away/);
+  await app.context.showProfile("alice");
+  assert.equal(app.element("#profile-custom-status").textContent, "Away");
+  await app.element("#open-settings").handlers.click();
+  assert.equal(app.element("#settings-show-status-on-name").checked, false);
+  app.element("#settings-show-status-on-name").checked = true;
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#current-user").textContent, /Away/);
+});
+
+test("profile saves skip unchanged directory and profile writes and report quota failures", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("userDirectory/alice", {
+    username: "alice", firstName: "Alice", lastName: "Smith",
+    firstNameLower: "alice", lastNameLower: "smith"
+  });
+  await app.element("#open-settings").handlers.click();
+  app.element("#settings-custom-status").value = "Away";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.deepEqual(app.transactionWrites.at(-1), ["users/alice"]);
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.deepEqual(app.transactionWrites.at(-1), []);
+  app.element("#settings-first-name").value = "Alicia";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.deepEqual(app.transactionWrites.at(-1), ["userDirectory/alice"]);
+  app.failTransaction({ code: "resource-exhausted", message: "Quota exceeded." });
+  app.element("#settings-custom-status").value = "Back";
+  await app.element("#profile-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#profile-status").textContent, /resource-exhausted/);
+  assert.equal(app.docs.get("users/alice").customStatus, "Away");
+  assert.match(app.context.readableError({ code: "other-code", message: "Quota exceeded." }), /other-code/);
+});
+
+test("message times use local calendar days and include older years", async () => {
+  const app = createApp();
+  const now = new Date(2025, 0, 1, 0, 5);
+  assert.match(app.context.formatMessageTime(new Date(2025, 0, 1, 0, 1), now), /^Today at /);
+  assert.match(app.context.formatMessageTime(new Date(2024, 11, 31, 23, 55), now), /^Yesterday at /);
+  assert.match(app.context.formatMessageTime(new Date(2024, 11, 30, 12), now), /2024/);
+  assert.match(app.context.formatMessageTime(new Date(2025, 0, 2, 12), now), /2025/);
+  assert.match(app.context.formatMessageTime(new Date(2025, 2, 8, 1), new Date(2025, 2, 9, 23)), /^Yesterday at /);
+  await signIn(app);
+  await app.context.openConversation({ id: "dm", type: "dm", members: ["alice", "bob"] });
+  const date = new Date();
+  const messages = app.listeners.find((item) => item.target.base?.path === "conversations/dm/messages");
+  messages.next({ docs: [{ id: "m1", data: () => ({
+    senderId: "bob", text: "Hello", createdAt: { toDate: () => date }
+  }) }] });
+  const heading = app.element("#messages").children[0].children.find((child) => child.className === "message-heading");
+  const time = heading.children.find((child) => child.tag === "time");
+  assert.match(time.textContent, /^Today at /);
+  assert.equal(time.dateTime, date.toISOString());
 });
 
 test("message names open a profile showing public details and missing values", async () => {
@@ -977,6 +1046,8 @@ test("statuses update for conversation users", async () => {
   assert.match(app.element("#conversation-title").textContent, /@bob.*Away/);
   bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Back" }) });
   assert.match(app.element("#conversation-title").textContent, /@bob.*Back/);
+  bob.next({ exists: () => true, data: () => ({ username: "bob", customStatus: "Back", showStatusOnName: false }) });
+  assert.doesNotMatch(app.element("#conversation-title").textContent, /Back/);
 
   app.context.closeConversation();
   assert.equal(bob.closed, true);

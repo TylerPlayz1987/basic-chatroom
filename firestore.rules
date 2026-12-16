@@ -225,7 +225,7 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid == userId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'username', 'displayName', 'photoUrl', 'darkMode', 'customStatus', 'bio', 'colorTheme'
+          'username', 'displayName', 'photoUrl', 'darkMode', 'customStatus', 'showStatusOnName', 'bio', 'colorTheme'
         ])
         && request.resource.data.username is string
         && request.resource.data.username.matches('^[a-z0-9_]{3,20}$')
@@ -242,6 +242,7 @@ service cloud.firestore {
         && (!('customStatus' in request.resource.data)
           || (request.resource.data.customStatus is string
             && request.resource.data.customStatus.size() <= 100))
+        && (!('showStatusOnName' in request.resource.data) || request.resource.data.showStatusOnName is bool)
         && (!('bio' in request.resource.data)
           || (request.resource.data.bio is string && request.resource.data.bio.size() <= 300))
         && existsAfter(

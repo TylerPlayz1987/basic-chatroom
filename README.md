@@ -4,10 +4,9 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
 
 ## Firebase changes for this update
 
-Deploy the updated **Firestore rules and indexes** before the new site: ping
-notification settings and color themes cannot be saved with the old rules,
-and full-name search requires the new directory index. The GitHub Actions
-workflow deploys Hosting only, not Firestore. From this folder, run:
+Deploy the updated **Firestore rules and indexes** before the new site: the
+status-visibility setting cannot be saved with the old rules. The GitHub
+Actions workflow deploys Hosting only, not Firestore. From this folder, run:
 
 ```sh
 firebase login
@@ -62,6 +61,23 @@ still apply to Firestore and Hosting; exceeding a quota can interrupt service.
 Image hosting is separate, and the image host may impose its own limits or fees.
 Image links are not uploads and are not automatically deleted.
 
+### If saving a profile says quota exceeded
+
+The app avoids rewriting unchanged profile and directory documents, but it
+cannot bypass a Firebase limit. In the Firebase Console for
+`basic-chatroom1987`, check **Firestore Database → Usage** for reads, writes,
+deletes, and storage. The Authentication signup quota is separate and raising
+it does not increase Firestore limits. The
+[Firestore quota documentation](https://firebase.google.com/docs/firestore/quotas)
+lists current limits; daily free quotas reset around midnight Pacific time.
+If a daily limit is reached, wait for the reset or review Firebase billing and
+pricing before enabling billing. A budget alert does not cap spending.
+
+If usage is below the limits, retry after deploying the rules and refreshing
+the site. Share the complete error and error code shown in Settings with the
+site maintainer; do not share passwords, tokens, or other private information.
+Quota errors can have causes other than the daily free limit.
+
 ## Post-deployment test checklist
 
 Use two test accounts in separate browsers or an incognito window.
@@ -99,8 +115,11 @@ Use two test accounts in separate browsers or an incognito window.
       username in **Finish account setup**, then sign out and back in.
 - [ ] Sign in with both accounts and confirm existing rooms and DMs still open.
 - [ ] In **Settings**, save a custom status. Confirm the other account sees it
-      beside your name in a message or the DM title. Reload, then clear the status
-      and confirm it disappears.
+      beside your name in a message or the DM title. Turn off **Show status beside
+      my name**, save and reload; confirm it disappears from the name but remains
+      visible in the profile dialog. Turn it back on and confirm it returns.
+- [ ] Check timestamps for messages sent today, yesterday, and on an older date.
+      Older messages should include their year; times use the viewer's local time.
 - [ ] While the recipient is viewing a different conversation, send messages in
       a room and a DM. Confirm both names become bold and notifications appear.
       Open each conversation and confirm its name is no longer bold and its
@@ -253,7 +272,7 @@ Firebase prints a Hosting URL after deployment.
 - **Pings:** type `@username` in a message, using the person's username rather than display name. Matching ignores capitalization, partial usernames, email addresses, and mentions inside spoilers. In each chatroom or DM, choose **Enable ping alerts** and allow browser notifications to receive a browser alert for new pings; use **Disable ping alerts** to turn them off for that chat. Muting the chat also suppresses ping alerts, without changing its ping setting. Settings follow your account, but browser permission must be granted on each browser/device. Permission can also be revoked in browser settings. Notifications may expose the message on your device's screen; spoilers are hidden. The chat must remain open and signed in; this is not background push, and browser/OS support and Google Sites embed permissions vary. If permission is blocked in the embed, try the Firebase Hosting URL directly. Multiple open tabs may each show an alert.
 - **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
 - **Reply and delete:** reply to a message or delete your own messages.
-- **Settings and profiles:** change your username, optional display name, bio, custom text status, profile-picture HTTPS link, dark mode, and color theme. Click a name on a message, DM heading, or room member list to view the profile. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
+- **Settings and profiles:** change your username, optional display name, bio, custom text status, profile-picture HTTPS link, dark mode, and color theme. Choose whether your status appears beside your name; it remains visible in your profile. Click a name on a message, DM heading, or room member list to view the profile. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
 - **Images:** select **Image** beside the message box and paste a direct HTTPS image link, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
 - **Resize chat:** drag the divider between the conversation list and chat, or focus it and use the left and right arrow keys.
 - **Formatting:** select text, choose **Format** beside Send, and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
