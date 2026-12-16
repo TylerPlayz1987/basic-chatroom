@@ -309,6 +309,12 @@ test("Firestore rules protect username changes and permit valid image messages",
     update("users/alice", { photoUrl: "javascript:alert(1)" }, { mask: true })
   ]);
   assert.equal(result.status, 403, result.body);
+  result = await commit(alice, [update("users/alice", { bio: "Hello" }, { mask: true })]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(alice, [update("users/alice", { bio: "a".repeat(301) }, { mask: true })]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(token("bob"), [update("users/alice", { bio: "Changed" }, { mask: true })]);
+  assert.equal(result.status, 403, result.body);
 
   result = await commit(alice, [
     update("conversations/room/messages/image", {

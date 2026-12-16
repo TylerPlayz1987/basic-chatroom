@@ -401,7 +401,7 @@ test("direct message creation uses one canonical transaction for either order", 
   await app.run('activateUser({ uid: "user-1" })');
   for (let i = 0; i < 2; i++) {
     app.element("#dm-username").value = "alice";
-    await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+    await app.element("#start-dm").handlers.click();
   }
   assert.equal(stored.size, 1);
   assert.deepEqual(Array.from(stored.get("dm:alice:member").members), ["alice-id", "user-1"]);
@@ -419,7 +419,7 @@ test("direct message creation uses one canonical transaction for either order", 
   });
   await other.run('activateUser({ uid: "alice-id" })');
   other.element("#dm-username").value = "member";
-  await other.element("#dm-form").handlers.submit({ preventDefault() {} });
+  await other.element("#start-dm").handlers.click();
   assert.equal(stored.size, 1);
   assert.equal(other.run("activeConversation.id"), "dm:alice:member");
 });
@@ -441,7 +441,7 @@ test("starting a DM finds existing legacy conversations before creating one", as
   });
   await app.run('activateUser({ uid: "user-1" })');
   app.element("#dm-username").value = "alice";
-  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+  await app.element("#start-dm").handlers.click();
   assert.equal(app.run("activeConversation.id"), "legacy");
   assert.equal(transactions, 0);
 });
