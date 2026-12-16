@@ -68,7 +68,7 @@ if (useEmulators) {
   connectDatabaseEmulator(realtimeDb, window.location.hostname, 9000);
 }
 
-const warningOwnerUid = "dZ8Y99tusqeQHyMim1MM8xLww7z2";
+const warningOwnerUid = "iXu8ttUU8NbTaN1LhAsXnSRXBxh1";
 const quotaWarningRef = ref(realtimeDb, "quotaWarning");
 const quotaWarning = document.querySelector("#quota-warning");
 const quotaWarningText = document.querySelector("#quota-warning-text");

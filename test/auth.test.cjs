@@ -132,7 +132,7 @@ test("owner can use warning controls if Firestore profile loading is exhausted",
   const app = createApp(null, {
     getDoc: async () => { throw Object.assign(new Error("Quota exceeded"), { code: "resource-exhausted" }); }
   });
-  app.user.uid = "dZ8Y99tusqeQHyMim1MM8xLww7z2";
+  app.user.uid = "iXu8ttUU8NbTaN1LhAsXnSRXBxh1";
   app.element("#email").value = "owner@example.com";
   app.element("#passcode").value = "long-passcode";
   await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "signin" } });

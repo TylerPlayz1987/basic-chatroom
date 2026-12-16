@@ -4,7 +4,7 @@
     ".write": false,
     "quotaWarning": {
       ".read": true,
-      ".write": "auth != null && auth.uid === 'dZ8Y99tusqeQHyMim1MM8xLww7z2' && newData.isBoolean()"
+      ".write": "auth != null && auth.uid === 'iXu8ttUU8NbTaN1LhAsXnSRXBxh1' && newData.isBoolean()"
     }
   }
 }

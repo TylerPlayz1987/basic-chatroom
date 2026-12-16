@@ -3,7 +3,7 @@ const test = require("node:test");
 
 const host = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
 const project = "demo-basic-chatroom";
-const ownerUid = "dZ8Y99tusqeQHyMim1MM8xLww7z2";
+const ownerUid = "iXu8ttUU8NbTaN1LhAsXnSRXBxh1";
 
 function token(uid) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");

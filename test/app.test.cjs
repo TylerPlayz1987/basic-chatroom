@@ -261,7 +261,7 @@ test("quota warning is shared with visitors and only the owner can use the toggl
   await app.element("#quota-warning-toggle").handlers.click();
   assert.equal(app.realtimeWrites.length, 0);
 
-  app.auth.currentUser = { uid: "dZ8Y99tusqeQHyMim1MM8xLww7z2" };
+  app.auth.currentUser = { uid: "iXu8ttUU8NbTaN1LhAsXnSRXBxh1" };
   app.context.updateQuotaControls();
   assert.equal(app.element("#quota-controls").hidden, false);
   await app.element("#quota-warning-toggle").handlers.click();
