@@ -238,6 +238,7 @@ test("profile changes reserve the new username and reject a taken name", async (
   app.element("#settings-username").value = "new_name";
   app.element("#settings-display-name").value = "Alice";
   app.element("#settings-custom-status").value = "Building things";
+  app.element("#settings-bio").value = "Hello from Alice";
   app.element("#settings-photo-url").value = "https://example.com/avatar.png";
   app.element("#settings-dark-mode").checked = true;
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
@@ -245,6 +246,7 @@ test("profile changes reserve the new username and reject a taken name", async (
   assert.equal(app.docs.get("usernames/new_name").uid, "alice");
   assert.equal(app.docs.get("users/alice").displayName, "Alice");
   assert.equal(app.docs.get("users/alice").customStatus, "Building things");
+  assert.equal(app.docs.get("users/alice").bio, "Hello from Alice");
   assert.match(app.element("#current-user").textContent, /Building things/);
   assert.equal(app.document.documentElement.dataset.theme, "dark");
 
@@ -253,6 +255,67 @@ test("profile changes reserve the new username and reject a taken name", async (
   assert.match(app.element("#profile-status").textContent, /already taken/);
   assert.equal(app.docs.get("users/alice").username, "new_name");
   assert.equal(app.docs.get("usernames/bob").uid, "bob");
+});
+
+test("message names open a profile showing public details and missing values", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.docs.set("users/bob", {
+    username: "bob", displayName: "Bobby", customStatus: "Away",
+    bio: "<b>hello</b>", photoUrl: "https://example.com/avatar.png"
+  });
+  vm.runInContext('activeMessages = [{ id: "m", senderId: "bob", text: "hello" }]; renderMessages()', app.context);
+  const name = app.element("#messages").children[0].children[0].children[0];
+  await name.handlers.click();
+  assert.equal(app.element("#profile-username").textContent, "@bob");
+  assert.equal(app.element("#profile-display-name").textContent, "Bobby");
+  assert.equal(app.element("#profile-custom-status").textContent, "Away");
+  assert.equal(app.element("#profile-bio").textContent, "<b>hello</b>");
+  assert.equal(app.element("#profile-picture").hidden, false);
+  app.element("#close-profile-dialog").handlers.click();
+  app.docs.set("users/bob", { username: "bob" });
+  await name.handlers.click();
+  assert.equal(app.element("#profile-bio").textContent, "Not set");
+  assert.equal(app.element("#profile-picture").hidden, true);
+});
+
+test("image link dialog validates links and labels an attached image", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.element("#open-image-link").handlers.click();
+  app.element("#image-url").value = "http://example.com/image.png";
+  app.element("#close-image-link").handlers.click();
+  assert.equal(app.element("#image-link-dialog").open, true);
+  assert.match(app.element("#image-link-status").textContent, /HTTPS/);
+  app.element("#image-url").value = "https://example.com/image.png";
+  app.element("#close-image-link").handlers.click();
+  assert.equal(app.element("#image-link-dialog").open, false);
+  assert.equal(app.element("#open-image-link").textContent, "Image added");
+  app.element("#open-image-link").handlers.click();
+  app.element("#image-url").value = "https://example.com/other.png";
+  app.element("#image-link-dialog").close();
+  assert.equal(app.element("#image-url").value, "https://example.com/image.png");
+});
+
+test("sidebar resizing responds to keyboard and clamps to available space", () => {
+  const app = createApp();
+  const layout = app.element(".layout");
+  const sidebar = app.element("aside");
+  const resizer = app.element("#sidebar-resizer");
+  let width;
+  layout.style = { setProperty: (name, value) => { width = value; } };
+  layout.getBoundingClientRect = () => ({ width: 400, left: 0 });
+  sidebar.getBoundingClientRect = () => ({ width: 245 });
+  resizer.handlers.keydown({ key: "ArrowRight", preventDefault() {} });
+  assert.equal(width, "250px");
+  assert.equal(resizer["aria-valuemax"], "250");
+  app.context.resizeSidebar(0);
+  assert.equal(width, "100px");
+  resizer.setPointerCapture = () => {};
+  resizer.hasPointerCapture = () => true;
+  resizer.handlers.pointerdown({ button: 0, pointerId: 1 });
+  resizer.handlers.pointermove({ pointerId: 1, clientX: 180 });
+  assert.equal(width, "180px");
 });
 
 test("directory opt-in requires names, follows username changes, and removes names on opt-out", async () => {
@@ -330,7 +393,7 @@ test("people search finds opted-in name and username prefixes while exact userna
   });
   for (const search of ["BO", "rob", "smi"]) {
     app.element("#dm-username").value = search;
-    await app.element("#dm-search").handlers.click();
+    await app.element("#dm-form").handlers.submit({ preventDefault() {} });
     const results = app.element("#dm-search-results").children;
     assert.equal(results.length, 1);
     assert.match(results[0].textContent, /Robert Smith \(@bob\)/);
@@ -340,17 +403,17 @@ test("people search finds opted-in name and username prefixes while exact userna
     firstNameLower: "李", lastNameLower: "王"
   });
   app.element("#dm-username").value = "李";
-  await app.element("#dm-search").handlers.click();
+  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
   assert.match(app.element("#dm-search-results").textContent, /李 王 \(@carol\)/);
   app.element("#dm-username").value = "smi";
-  await app.element("#dm-search").handlers.click();
+  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
   const button = app.element("#dm-search-results").children[0].children[0];
   button.handlers.click();
   assert.equal(app.element("#dm-username").value, "bob");
   app.docs.delete("userDirectory/bob");
-  await app.element("#dm-search").handlers.click();
-  assert.equal(app.element("#dm-search-results").children.length, 0);
   await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+  assert.equal(app.element("#dm-search-results").children.length, 0);
+  await app.element("#start-dm").handlers.click();
   assert.equal(app.docs.has("conversations/dm:alice:bob"), true);
 });
 

@@ -2,6 +2,23 @@
 
 A small, real-time chat page that you can host on Firebase and embed in Google Sites.
 
+## Firebase changes for this update
+
+Deploy the updated **Firestore rules** before the new site: bios cannot be
+saved with the old rules. The GitHub Actions workflow deploys Hosting only,
+not Firestore. From this folder, run:
+
+```sh
+firebase login
+firebase deploy --only firestore:rules --project basic-chatroom1987
+```
+
+Then merge or push the site changes to `main` and check the GitHub Actions
+deployment. Alternatively deploy both together using the command below. No new
+Firebase service, index, or paid plan is needed for these changes. Profiles,
+including bios, are readable by all signed-in users; do not put private
+information in them.
+
 ## Deploy the latest updates
 
 1. In the Firebase Console, confirm that **Authentication → Sign-in method →
@@ -29,8 +46,7 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
    passcode of at least 10 characters. Sign out and sign back in to check both
    flows. If account setup was previously interrupted, sign in with that
    email and passcode, choose an available username, and select **Finish account
-   setup**. This account-recovery update requires no new Firebase service,
-   setting, or rules change.
+   setup**.
 
 Existing rooms need no manual data migration: their creator is treated as the
 initial owner, and admins start with no permissions until an owner grants them.
@@ -42,11 +58,24 @@ No Firebase Cloud Storage bucket or paid plan is needed: the app stores image
 links, not image files. Firebase's [Spark plan limits](https://firebase.google.com/pricing)
 still apply to Firestore and Hosting; exceeding a quota can interrupt service.
 Image hosting is separate, and the image host may impose its own limits or fees.
+Image links are not uploads and are not automatically deleted.
 
 ## Post-deployment test checklist
 
 Use two test accounts in separate browsers or an incognito window.
 
+- [ ] In account A's **Settings**, add a display name, status, bio, and HTTPS
+      profile picture link, then save. From account B, click A's name on a
+      message or DM heading and verify the details. Clear the fields and check
+      again. Confirm another user cannot edit A's profile.
+- [ ] Press Enter in the people search and choose a result, then start a DM.
+      Also start a DM using the exact username of someone who is not searchable.
+- [ ] Open **Chatrooms** and try both creating a room and finding a public room.
+- [ ] Drag the divider between the conversation list and chat, then use its
+      left/right arrow keys. Check both panels at desktop and mobile widths.
+- [ ] In a conversation, select **Image**, paste a direct HTTPS image link,
+      choose **Done**, and send. Verify it appears for both accounts. Invalid
+      and non-HTTPS links should be rejected; clearing the link removes it.
 - [ ] Create an account with a username that is already taken. Choose a different
       username in **Finish account setup**, then sign out and back in.
 - [ ] Sign in with both accounts and confirm existing rooms and DMs still open.
@@ -89,6 +118,8 @@ Firestore, and Hosting on your computer. It does not use your live accounts or
 data, and changes you make in it do not affect the deployed site.
 
 1. Install Node.js, Java, and the Firebase CLI (`npm install -g firebase-tools`).
+   Open a terminal in the project folder. Check the tools with `node --version`,
+   `java -version`, and `firebase --version`.
 2. From this folder, run:
 
    ```sh
@@ -98,9 +129,26 @@ data, and changes you make in it do not affect the deployed site.
 3. Open **http://127.0.0.1:5000/?emulator=1** in your browser. Use this exact
    URL: the `emulator=1` parameter connects the app to the local emulators.
    Without it, the app connects to the configured live Firebase project.
-4. Create test accounts and try the features. Use another browser or a private
-   window for a second account. Test accounts and data are cleared when the
-   emulators stop. Press Ctrl+C in the terminal to stop them.
+4. Create two test accounts using different email addresses. Open a private
+   window or another browser for the second account. These addresses do not
+   have to be real; they exist only in the emulator.
+5. Follow the checklist above, switching between both windows to verify what
+   each account sees. Open developer tools and check the console if something
+   fails. Try a narrow browser window as well as a desktop-sized window.
+6. To run automated client tests, open another terminal in this folder:
+
+   ```sh
+   node --test test/app.test.cjs test/auth.test.cjs
+   ```
+
+   While the emulators are running, test Firestore rules too:
+
+   ```sh
+   FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node --test test/firestore.test.cjs
+   ```
+
+7. Press Ctrl+C in the emulator terminal to stop it. Without import/export,
+   test accounts and data are cleared when the emulators stop.
 
 The emulator URL must run on `localhost` or `127.0.0.1`. If you are using a
 remote development environment, forward ports 5000, 8080, and 9099 to your
@@ -170,19 +218,20 @@ Firebase prints a Hosting URL after deployment.
 
 - **Create an account:** enter an email, a unique username (3–20 lowercase letters, numbers, or underscores), and a passcode of at least 10 characters. Users sign in with email and passcode; their username is shown to other chat users.
 - **Reset a passcode:** enter the account email and choose **Send passcode reset email**. The account email is not shown in the chat.
-- **Create a room:** choose public or private and add an optional description. Private rooms are visible only to members.
-- **Find public rooms:** use **Find public rooms** to search names and descriptions and see member counts. Select **Join** to join; rooms do not appear in your room list until you are a member.
+- **Create a room:** select **Chatrooms → Create a chatroom**, choose public or private and add an optional description. Private rooms are visible only to members.
+- **Find public rooms:** select **Chatrooms → Find public rooms** to search names and descriptions and see member counts. Select **Join** to join; rooms do not appear in your room list until you are a member.
 - **Room settings:** owners can rename the room, edit its description, add and remove members, assign admins or additional owners, and choose which actions admins may perform. Admin permissions are off by default. To remove an admin or owner, an owner must first change their role to member; a room must always have at least one owner.
 - **Leaving and rejoining:** any room member can leave, but the last owner must first make another member an owner. If the owner is the only member, they must add someone and promote them before leaving. Someone removed from a public room must use **Find public rooms** to request reentry; an owner or admin with permission to add members can approve or deny the request in **Room settings**. Someone who leaves voluntarily can rejoin a public room without requesting. Removed private-room members must be added again by an authorized member.
 - **Start a DM:** enter the other person's exact username. To find someone who
   has opted in, enter the start of their username,
-  first name, or last name and select **Search people**. Select a result and
-  choose **Start DM**. Search shows up to 10 matches; refine the prefix if needed.
+  first name, or last name and press Enter. Select a result and
+  choose **Start DM with exact username**. Search shows up to 10 matches; refine the prefix if needed.
 - **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. Conversations with unread messages appear in bold; muted conversations appear gray, including when bold. Opening a conversation marks its notifications as read, including muted ones. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
 - **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
 - **Reply and delete:** reply to a message or delete your own messages.
-- **Settings:** change your username, optional display name, custom text status and profile-picture HTTPS link, or dark mode. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
-- **Images:** paste a direct HTTPS image link into the image field, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
+- **Settings and profiles:** change your username, optional display name, bio, custom text status and profile-picture HTTPS link, or dark mode. Click a name on a message, DM heading, or room member list to view the profile. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
+- **Images:** select **Image** beside the message box and paste a direct HTTPS image link, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
+- **Resize chat:** drag the divider between the conversation list and chat, or focus it and use the left and right arrow keys.
 - **Formatting:** select text, choose **Format** beside Send, and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
 
 The searchable directory, including opted-in first and last names and usernames,

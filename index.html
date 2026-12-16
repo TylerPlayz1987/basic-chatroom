@@ -127,8 +127,25 @@
         display: grid;
         flex: 1;
         min-height: 0;
-        grid-template-columns: minmax(190px, 250px) minmax(0, 1fr);
-        gap: 12px;
+        grid-template-columns: minmax(100px, min(var(--sidebar-width, 250px), max(100px, 100% - 150px))) 12px minmax(0, 1fr);
+      }
+
+      #sidebar-resizer {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        cursor: col-resize;
+        touch-action: none;
+      }
+
+      #sidebar-resizer::after {
+        display: block;
+        width: 3px;
+        height: 48px;
+        margin: auto;
+        border-radius: 2px;
+        background: #9aa0a6;
+        content: "";
       }
 
       aside,
@@ -281,12 +298,41 @@
       #message-form {
         position: relative;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
         gap: 8px;
       }
 
+      .profile-link {
+        padding: 0;
+        border: 0;
+        color: #1a73e8;
+        background: transparent;
+        font-weight: bold;
+        text-align: left;
+      }
+
+      html[data-theme="dark"] .profile-link {
+        color: #8ab4f8;
+      }
+
+      #profile-picture {
+        width: 80px;
+        height: 80px;
+      }
+
+      #profile-bio {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
       #image-url {
-        grid-column: 1 / -1;
+        width: 100%;
+      }
+
+      #settings-bio {
+        min-height: 80px;
+        width: 100%;
+        font: inherit;
       }
 
       .avatar {
@@ -519,6 +565,7 @@
 
       .dialog-actions {
         display: flex;
+        flex-wrap: wrap;
         justify-content: flex-end;
         gap: 8px;
       }
@@ -529,11 +576,11 @@
         }
 
         #message-form {
-          grid-template-columns: minmax(0, 1fr) auto;
+          grid-template-columns: auto minmax(0, 1fr) auto;
         }
 
         #message {
-          grid-column: 1 / -1;
+          grid-column: 2 / -1;
         }
 
         #toggle-format {
@@ -548,8 +595,7 @@
         }
 
         .layout {
-          grid-template-columns: 135px minmax(0, 1fr);
-          gap: 7px;
+          grid-template-columns: minmax(100px, min(var(--sidebar-width, 135px), max(100px, 100% - 150px))) 10px minmax(0, 1fr);
         }
 
         aside,
@@ -612,15 +658,13 @@
       </section>
       <div class="layout">
         <aside>
-          <button id="create-room" type="button">Create a chatroom</button>
-          <button id="find-public-rooms" type="button">Find public rooms</button>
           <form id="dm-form">
-            <input id="dm-username" autocomplete="off" placeholder="Username or name" aria-label="Username or name for a direct message" required>
-            <button id="dm-search" type="button">Search people</button>
-            <button type="submit">Start DM</button>
+            <input id="dm-username" autocomplete="off" placeholder="Search people (press Enter)" aria-label="Username or name for a direct message" required>
+            <button id="start-dm" type="button">Start DM with exact username</button>
           </form>
           <p id="dm-search-status" role="status" aria-live="polite"></p>
           <ul id="dm-search-results" class="conversation-list" aria-label="People search results"></ul>
+          <button id="open-room-menu" type="button">Chatrooms</button>
           <h2>Public rooms</h2>
           <ul id="public-rooms" class="conversation-list"></ul>
           <h2>Private rooms</h2>
@@ -628,6 +672,7 @@
           <h2>Direct messages</h2>
           <ul id="direct-messages" class="conversation-list"></ul>
         </aside>
+        <button id="sidebar-resizer" type="button" role="separator" aria-label="Resize chatroom list" aria-orientation="vertical" aria-valuemin="100" aria-valuenow="250" aria-valuemax="250"></button>
         <section id="conversation-panel">
           <p id="empty-state">Choose a room or start a DM.</p>
           <div id="conversation-view" hidden>
@@ -653,15 +698,45 @@
                 <button type="button" data-format="~~" aria-label="Strikethrough"><s>S</s></button>
                 <button type="button" data-format="||">Spoiler</button>
               </div>
+              <button id="open-image-link" type="button" aria-label="Add image link">Image</button>
               <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off">
               <button id="toggle-format" type="button" aria-controls="format-picker" aria-expanded="false">Format</button>
               <button id="send" type="submit">Send</button>
-              <input id="image-url" type="url" maxlength="2048" placeholder="Optional HTTPS image link" aria-label="Image link">
             </form>
           </div>
         </section>
       </div>
     </main>
+
+    <dialog id="image-link-dialog" aria-labelledby="image-link-title">
+      <h2 id="image-link-title">Add an image link</h2>
+      <p>Paste a direct HTTPS image link. This does not upload a file.</p>
+      <label>Image link <input id="image-url" type="url" maxlength="2048" placeholder="https://example.com/image.png"></label>
+      <p id="image-link-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="close-image-link" type="button">Done</button>
+      </div>
+    </dialog>
+
+    <dialog id="room-menu-dialog" aria-labelledby="room-menu-title">
+      <h2 id="room-menu-title">Chatrooms</h2>
+      <div class="dialog-actions">
+        <button id="create-room" type="button">Create a chatroom</button>
+        <button id="find-public-rooms" type="button">Find public rooms</button>
+        <button id="close-room-menu" type="button">Close</button>
+      </div>
+    </dialog>
+
+    <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
+      <h2 id="profile-dialog-title">Profile</h2>
+      <img id="profile-picture" class="avatar" alt="" referrerpolicy="no-referrer" hidden>
+      <p>Username: <span id="profile-username"></span></p>
+      <p>Display name: <span id="profile-display-name"></span></p>
+      <p>Status: <span id="profile-custom-status"></span></p>
+      <p>Bio: <span id="profile-bio"></span></p>
+      <p id="view-profile-status" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="close-profile-dialog" type="button">Close</button></div>
+    </dialog>
 
     <dialog id="remove-member-dialog" aria-labelledby="remove-member-prompt">
       <p id="remove-member-prompt"></p>
@@ -765,6 +840,9 @@
         </label>
         <label>Custom status (optional)
           <input id="settings-custom-status" maxlength="100" placeholder="What are you up to?">
+        </label>
+        <label>Bio (optional, visible to signed-in users)
+          <textarea id="settings-bio" maxlength="300"></textarea>
         </label>
         <label>Profile picture HTTPS link (optional)
           <input id="settings-photo-url" type="url" maxlength="2048">

@@ -86,6 +86,7 @@ const profileForm = document.querySelector("#profile-form");
 const settingsUsername = document.querySelector("#settings-username");
 const settingsDisplayName = document.querySelector("#settings-display-name");
 const settingsCustomStatus = document.querySelector("#settings-custom-status");
+const settingsBio = document.querySelector("#settings-bio");
 const settingsPhotoUrl = document.querySelector("#settings-photo-url");
 const settingsDarkMode = document.querySelector("#settings-dark-mode");
 const settingsSearchable = document.querySelector("#settings-searchable");
@@ -115,6 +116,9 @@ const removeMemberDialog = document.querySelector("#remove-member-dialog");
 const dmUsernameInput = document.querySelector("#dm-username");
 const dmSearchStatus = document.querySelector("#dm-search-status");
 const dmSearchResults = document.querySelector("#dm-search-results");
+const profileDialog = document.querySelector("#profile-dialog");
+const imageLinkDialog = document.querySelector("#image-link-dialog");
+const roomMenuDialog = document.querySelector("#room-menu-dialog");
 
 let currentUser = null;
 let currentProfile = null;
@@ -154,6 +158,9 @@ let settingsLoadGeneration = 0;
 let settingsDirectoryLoaded = false;
 let settingsDirectoryInitial = null;
 let dmSearchGeneration = 0;
+let profileViewGeneration = 0;
+let imageLinkBeforeEdit = "";
+let imageLinkConfirmed = false;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
 const pendingConversationReads = new Set();
@@ -284,6 +291,43 @@ function profileLabel(uid) {
   return profile?.customStatus ? `${name} — ${profile.customStatus}` : name;
 }
 
+async function showProfile(uid) {
+  const generation = sessionGeneration;
+  const view = ++profileViewGeneration;
+  document.querySelector("#view-profile-status").textContent = "Loading profile…";
+  for (const id of ["#profile-username", "#profile-display-name", "#profile-custom-status", "#profile-bio"]) {
+    document.querySelector(id).textContent = "";
+  }
+  const picture = document.querySelector("#profile-picture");
+  picture.hidden = true;
+  profileDialog.showModal();
+  try {
+    const snapshot = await getDoc(doc(db, "users", uid));
+    if (generation !== sessionGeneration || view !== profileViewGeneration || !profileDialog.open) return;
+    if (!snapshot.exists()) throw new Error("This profile is no longer available.");
+    const profile = snapshot.data();
+    document.querySelector("#profile-username").textContent = `@${profile.username}`;
+    document.querySelector("#profile-display-name").textContent = profile.displayName || "Not set";
+    document.querySelector("#profile-custom-status").textContent = profile.customStatus || "Not set";
+    document.querySelector("#profile-bio").textContent = profile.bio || "Not set";
+    if (profile.photoUrl && validImageUrl(profile.photoUrl)) {
+      picture.src = profile.photoUrl;
+      picture.hidden = false;
+    }
+    document.querySelector("#view-profile-status").textContent = "";
+  } catch (error) {
+    if (generation !== sessionGeneration || view !== profileViewGeneration || !profileDialog.open) return;
+    console.error("Could not load profile:", error);
+    document.querySelector("#view-profile-status").textContent = readableError(error);
+  }
+}
+
+document.querySelector("#profile-picture").addEventListener("error", () => {
+  document.querySelector("#profile-picture").hidden = true;
+});
+document.querySelector("#close-profile-dialog").addEventListener("click", () => profileDialog.close());
+profileDialog.addEventListener("close", () => { profileViewGeneration++; });
+
 function applyProfile(profile) {
   currentProfile = profile;
   profileCache.set(currentUser.uid, profile);
@@ -322,7 +366,18 @@ function updateConversationView() {
   document.querySelector("#conversation-description").textContent = isRoom
     ? activeConversation.description ?? "" : "";
   if (activeConversation) {
-    document.querySelector("#conversation-title").textContent = conversationTitle(activeConversation);
+    const title = document.querySelector("#conversation-title");
+    if (isRoom) {
+      title.textContent = conversationTitle(activeConversation);
+    } else {
+      const uid = activeConversation.members.find((memberId) => memberId !== currentUser.uid);
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "profile-link";
+      name.textContent = conversationTitle(activeConversation);
+      name.addEventListener("click", () => showProfile(uid));
+      title.replaceChildren(name);
+    }
   }
 }
 
@@ -343,6 +398,9 @@ function closeConversation(message) {
   if (leaveRoomDialog.open) leaveRoomDialog.close();
   if (deleteMessageDialog.open) deleteMessageDialog.close();
   if (removeMemberDialog.open) removeMemberDialog.close();
+  if (profileDialog.open) profileDialog.close();
+  if (imageLinkDialog.open) imageLinkDialog.close();
+  if (roomMenuDialog.open) roomMenuDialog.close();
   pendingDeleteMessage = null;
   pendingMemberRemoval = null;
   syncExtraProfiles();
@@ -402,10 +460,14 @@ function resetSessionView() {
   if (leaveRoomDialog.open) leaveRoomDialog.close();
   if (deleteMessageDialog.open) deleteMessageDialog.close();
   if (removeMemberDialog.open) removeMemberDialog.close();
+  if (profileDialog.open) profileDialog.close();
+  if (imageLinkDialog.open) imageLinkDialog.close();
+  if (roomMenuDialog.open) roomMenuDialog.close();
   pendingDeleteMessage = null;
   pendingMemberRemoval = null;
   passwordForm.reset();
   imageUrlInput.value = "";
+  document.querySelector("#open-image-link").textContent = "Image";
   activeConversation = null;
   activeMessages = [];
   activeMessagesLoaded = false;
@@ -660,7 +722,7 @@ function renderMessages({ preserveScroll = false } = {}) {
   for (const message of activeMessages) {
     const item = document.createElement("li");
     const heading = document.createElement("div");
-    const name = document.createElement("strong");
+    const name = document.createElement("button");
     const time = document.createElement("time");
     const actions = document.createElement("div");
     const replyButton = document.createElement("button");
@@ -680,6 +742,9 @@ function renderMessages({ preserveScroll = false } = {}) {
       heading.append(avatar);
     }
     name.textContent = profileLabel(message.senderId);
+    name.type = "button";
+    name.className = "profile-link";
+    name.addEventListener("click", () => showProfile(message.senderId));
     heading.append(name);
     if (message.createdAt) {
       time.dateTime = message.createdAt.toDate().toISOString();
@@ -1126,8 +1191,11 @@ function renderRoomSettings() {
   for (const uid of room.members) {
     const item = document.createElement("li");
     const role = roomRole(room, uid);
-    const label = document.createElement("span");
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "profile-link";
     label.textContent = `${profileLabel(uid)} — ${role}`;
+    label.addEventListener("click", () => showProfile(uid));
     item.append(label);
     if (owner || (role !== "owner" && canManageRoom(room, "manageAdmins"))) {
       const select = document.createElement("select");
@@ -1369,6 +1437,7 @@ document.querySelector("#open-settings").addEventListener("click", async () => {
   settingsUsername.value = currentProfile.username;
   settingsDisplayName.value = currentProfile.displayName ?? "";
   settingsCustomStatus.value = currentProfile.customStatus ?? "";
+  settingsBio.value = currentProfile.bio ?? "";
   settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
   settingsDarkMode.checked = currentProfile.darkMode ?? false;
   settingsSearchable.checked = false;
@@ -1418,6 +1487,7 @@ profileForm.addEventListener("submit", async (event) => {
   const username = normalizeUsername(settingsUsername.value);
   const displayName = settingsDisplayName.value.trim();
   const customStatus = settingsCustomStatus.value.trim();
+  const bio = settingsBio.value.trim();
   const photoUrl = settingsPhotoUrl.value.trim();
   const darkMode = settingsDarkMode.checked;
   const searchable = settingsSearchable.checked;
@@ -1429,8 +1499,8 @@ profileForm.addEventListener("submit", async (event) => {
     profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
     return;
   }
-  if (displayName.length > 40 || customStatus.length > 100 || (photoUrl && !validImageUrl(photoUrl))) {
-    profileStatus.textContent = "Use a display name up to 40 characters, a status up to 100 characters, and a valid HTTPS picture link.";
+  if (displayName.length > 40 || customStatus.length > 100 || bio.length > 300 || (photoUrl && !validImageUrl(photoUrl))) {
+    profileStatus.textContent = "Use a display name up to 40 characters, a status up to 100 characters, a bio up to 300 characters, and a valid HTTPS picture link.";
     return;
   }
   if (searchable && (!firstName || !lastName || firstName.length > 60 || lastName.length > 60)) {
@@ -1470,7 +1540,7 @@ profileForm.addEventListener("submit", async (event) => {
         transaction.set(newNameRef, { uid });
         transaction.delete(doc(db, "usernames", previousProfile.username));
       }
-      const changes = { username, displayName, customStatus, photoUrl, darkMode };
+      const changes = { username, displayName, customStatus, bio, photoUrl, darkMode };
       transaction.update(userRef, changes);
       if (searchable) {
         transaction.set(directoryRef, {
@@ -1590,6 +1660,7 @@ muteConversationButton.addEventListener("click", async () => {
 });
 
 document.querySelector("#find-public-rooms").addEventListener("click", () => {
+  roomMenuDialog.close();
   discoverSearch.value = "";
   discoverStatus.textContent = "Loading public rooms…";
   discoveredRooms = [];
@@ -1832,6 +1903,7 @@ confirmLeaveRoomButton.addEventListener("click", async () => {
 });
 
 document.querySelector("#create-room").addEventListener("click", () => {
+  roomMenuDialog.close();
   roomForm.reset();
   roomInvitesInput.hidden = true;
   roomStatus.textContent = "";
@@ -1913,7 +1985,8 @@ dmUsernameInput.addEventListener("input", () => {
   dmSearchStatus.textContent = "";
 });
 
-document.querySelector("#dm-search").addEventListener("click", async () => {
+document.querySelector("#dm-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
   const search = dmUsernameInput.value.trim().toLowerCase();
   const generation = sessionGeneration;
   const searchId = ++dmSearchGeneration;
@@ -1964,8 +2037,7 @@ document.querySelector("#dm-search").addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#dm-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
+document.querySelector("#start-dm").addEventListener("click", async () => {
   const username = normalizeUsername(dmUsernameInput.value);
   if (!validUsername(username)) {
     setStatus("Enter a username containing 3–20 lowercase letters, numbers, or underscores.");
@@ -2013,6 +2085,54 @@ document.querySelector("#dm-form").addEventListener("submit", async (event) => {
     console.error("Could not start DM:", error);
     setStatus(`Could not start DM. ${readableError(error)}`);
   }
+});
+
+document.querySelector("#open-room-menu").addEventListener("click", () => roomMenuDialog.showModal());
+document.querySelector("#close-room-menu").addEventListener("click", () => roomMenuDialog.close());
+
+const sidebarResizer = document.querySelector("#sidebar-resizer");
+const chatLayout = document.querySelector(".layout");
+const sidebar = document.querySelector("aside");
+function resizeSidebar(width) {
+  const maximum = Math.max(100, chatLayout.getBoundingClientRect().width - 150);
+  const clamped = Math.round(Math.min(maximum, Math.max(100, width)));
+  chatLayout.style.setProperty("--sidebar-width", `${clamped}px`);
+  sidebarResizer.setAttribute("aria-valuemax", String(Math.round(maximum)));
+  sidebarResizer.setAttribute("aria-valuenow", String(clamped));
+}
+sidebarResizer.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  sidebarResizer.setPointerCapture(event.pointerId);
+});
+sidebarResizer.addEventListener("pointermove", (event) => {
+  if (sidebarResizer.hasPointerCapture(event.pointerId)) {
+    resizeSidebar(event.clientX - chatLayout.getBoundingClientRect().left);
+  }
+});
+sidebarResizer.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  resizeSidebar(sidebar.getBoundingClientRect().width + (event.key === "ArrowRight" ? 10 : -10));
+});
+
+document.querySelector("#open-image-link").addEventListener("click", () => {
+  imageLinkBeforeEdit = imageUrlInput.value;
+  imageLinkConfirmed = false;
+  document.querySelector("#image-link-status").textContent = "";
+  imageLinkDialog.showModal();
+});
+document.querySelector("#close-image-link").addEventListener("click", () => {
+  const url = imageUrlInput.value.trim();
+  if (url && !validImageUrl(url)) {
+    document.querySelector("#image-link-status").textContent = "Enter a valid HTTPS image link.";
+    return;
+  }
+  document.querySelector("#open-image-link").textContent = url ? "Image added" : "Image";
+  imageLinkConfirmed = true;
+  imageLinkDialog.close();
+});
+imageLinkDialog.addEventListener("close", () => {
+  if (!imageLinkConfirmed) imageUrlInput.value = imageLinkBeforeEdit;
 });
 
 document.querySelector("#cancel-reply").addEventListener("click", () => {
@@ -2100,6 +2220,7 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
     await batch.commit();
     messageInput.value = "";
     imageUrlInput.value = "";
+    document.querySelector("#open-image-link").textContent = "Image";
     replyToMessageId = null;
     renderReplyPreview();
     messageInput.focus();
