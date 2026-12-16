@@ -225,7 +225,7 @@ service cloud.firestore {
       allow update: if signedIn()
         && request.auth.uid == userId
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'username', 'displayName', 'photoUrl', 'darkMode', 'customStatus', 'bio'
+          'username', 'displayName', 'photoUrl', 'darkMode', 'customStatus', 'bio', 'colorTheme'
         ])
         && request.resource.data.username is string
         && request.resource.data.username.matches('^[a-z0-9_]{3,20}$')
@@ -236,6 +236,9 @@ service cloud.firestore {
           || request.resource.data.photoUrl == ''
           || validImageUrl(request.resource.data.photoUrl))
         && (!('darkMode' in request.resource.data) || request.resource.data.darkMode is bool)
+        && (!('colorTheme' in request.resource.data) || request.resource.data.colorTheme in [
+          'red', 'orange', 'yellow', 'blue', 'green', 'purple', 'pink', 'gold'
+        ])
         && (!('customStatus' in request.resource.data)
           || (request.resource.data.customStatus is string
             && request.resource.data.customStatus.size() <= 100))
@@ -259,9 +262,10 @@ service cloud.firestore {
       match /notificationSettings/{conversationId} {
         allow read: if signedIn() && request.auth.uid == userId;
         allow create, update: if signedIn() && request.auth.uid == userId
-          && request.resource.data.keys().hasOnly(['muted'])
-          && request.resource.data.keys().hasAll(['muted'])
-          && request.resource.data.muted is bool;
+          && request.resource.data.keys().hasOnly(['muted', 'pingAlerts'])
+          && request.resource.data.keys().hasAny(['muted', 'pingAlerts'])
+          && request.resource.data.get('muted', false) is bool
+          && request.resource.data.get('pingAlerts', false) is bool;
         allow delete: if signedIn() && request.auth.uid == userId;
       }
 

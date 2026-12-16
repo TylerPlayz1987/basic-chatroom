@@ -4,20 +4,24 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
 
 ## Firebase changes for this update
 
-Deploy the updated **Firestore rules** before the new site: bios cannot be
-saved with the old rules. The GitHub Actions workflow deploys Hosting only,
-not Firestore. From this folder, run:
+Deploy the updated **Firestore rules and indexes** before the new site: ping
+notification settings and color themes cannot be saved with the old rules,
+and full-name search requires the new directory index. The GitHub Actions
+workflow deploys Hosting only, not Firestore. From this folder, run:
 
 ```sh
 firebase login
-firebase deploy --only firestore:rules --project basic-chatroom1987
+firebase deploy --only firestore --project basic-chatroom1987
 ```
 
-Then merge or push the site changes to `main` and check the GitHub Actions
-deployment. Alternatively deploy both together using the command below. No new
-Firebase service, index, or paid plan is needed for these changes. Profiles,
-including bios, are readable by all signed-in users; do not put private
-information in them.
+In Firebase Console, check **Firestore Database → Indexes** and wait for the
+new `userDirectory` index to finish building. Then merge or push the site
+changes to `main` and check the GitHub Actions deployment. Alternatively deploy
+both together using the command below. No new Firebase service or paid plan is
+needed. Profiles, including bios, are readable by all signed-in users; do not
+put private information in them.
+Ask users with older chat tabs open to refresh after deployment, so older mute
+controls do not overwrite ping settings.
 
 ## Deploy the latest updates
 
@@ -39,9 +43,7 @@ information in them.
    Console. Open your Firebase Hosting URL, refresh, and follow the checklist
    below. The latest updates use the deployed Firestore rules; no new Firebase
    service or manual data migration is needed.
-   The people-search update restricts listing user profiles, so existing open
-   chat tabs should refresh after deployment. It uses Firestore's automatic
-   single-field indexes; no additional composite index is required.
+   Existing open chat tabs should refresh after deployment.
 5. Test sign-in, and create an account with an email, a unique username, and a
    passcode of at least 10 characters. Sign out and sign back in to check both
    flows. If account setup was previously interrupted, sign in with that
@@ -70,6 +72,23 @@ Use two test accounts in separate browsers or an incognito window.
       again. Confirm another user cannot edit A's profile.
 - [ ] Press Enter in the people search and choose a result, then start a DM.
       Also start a DM using the exact username of someone who is not searchable.
+- [ ] Search an opted-in account using its complete first and last name, mixed
+      case, and the full first name plus the beginning of the last name.
+- [ ] In **Settings**, try each color theme with light and dark mode. Save,
+      reload, and confirm the selected theme remains.
+- [ ] With two accounts, open another chat in account B and send a message from
+      A. Check that the chat name is bold and has a dot; opening it clears both.
+- [ ] In B's chat, select **Enable ping alerts** and allow browser notifications.
+      Keep B's chat site open, then send `@username` using B's username from A.
+      Confirm B sees a highlighted message and a browser alert. Test case-insensitive
+      usernames, a username prefix that should not match, and a mention hidden
+      inside spoiler markers (`||@username||`), which should not trigger an alert.
+- [ ] Disable ping alerts for that chat and confirm another ping does not
+      produce a browser alert. Re-enable them, mute the chat, and confirm mute
+      suppresses the alert. Unmute and verify the ping preference is preserved.
+      Check another chat independently and reload to verify the settings persist.
+- [ ] Open the Firebase Hosting URL directly (not embedded), send a message,
+      and confirm it appears without a page navigation. Repeat inside the embed.
 - [ ] Open **Chatrooms** and try both creating a room and finding a public room.
 - [ ] Drag the divider between the conversation list and chat, then use its
       left/right arrow keys. Check both panels at desktop and mobile widths.
@@ -207,6 +226,9 @@ Firebase prints a Hosting URL after deployment.
    directly and check whether the browser blocks site data in the embed.
    Check the browser console for the error (do not share passwords or tokens).
    Refresh after deployment and ensure the embedded URL points to the updated site.
+   If sending a message reloads the page, refresh the Hosting URL after deploying
+   and check whether the browser can load `app.js` and Google's Firebase SDK.
+   Previously cached pages may need a hard refresh or up to an hour to expire.
 5. If sign-in says the email or passcode is incorrect, confirm the account is
    listed under **Authentication → Users** in the project used by the site,
    with Email/Password as a sign-in provider, and that it is not disabled.
@@ -223,20 +245,23 @@ Firebase prints a Hosting URL after deployment.
 - **Room settings:** owners can rename the room, edit its description, add and remove members, assign admins or additional owners, and choose which actions admins may perform. Admin permissions are off by default. To remove an admin or owner, an owner must first change their role to member; a room must always have at least one owner.
 - **Leaving and rejoining:** any room member can leave, but the last owner must first make another member an owner. If the owner is the only member, they must add someone and promote them before leaving. Someone removed from a public room must use **Find public rooms** to request reentry; an owner or admin with permission to add members can approve or deny the request in **Room settings**. Someone who leaves voluntarily can rejoin a public room without requesting. Removed private-room members must be added again by an authorized member.
 - **Start a DM:** enter the other person's exact username. To find someone who
-  has opted in, enter the start of their username,
-  first name, or last name and press Enter. Select a result and
+  has opted in, enter the start of their username, first name, or last name;
+  or their full first name followed by their last name (or its beginning), then
+  press Enter. Select a result and
   choose **Start DM with exact username**. Search shows up to 10 matches; refine the prefix if needed.
-- **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. Conversations with unread messages appear in bold; muted conversations appear gray, including when bold. Opening a conversation marks its notifications as read, including muted ones. **Mark all as read** marks every currently unread notification, including older and muted ones. This is not browser push and won't alert users while the chat is closed.
+- **Notifications:** the bell shows up to the latest 50 in-app notifications, hiding muted ones; its count includes all unread unmuted notifications. Conversations with unread messages appear in bold with a dot; muted conversations appear gray, including when unread. Opening a conversation marks its notifications as read, including muted ones. **Mark all as read** marks every currently unread notification, including older and muted ones.
+- **Pings:** type `@username` in a message, using the person's username rather than display name. Matching ignores capitalization, partial usernames, email addresses, and mentions inside spoilers. In each chatroom or DM, choose **Enable ping alerts** and allow browser notifications to receive a browser alert for new pings; use **Disable ping alerts** to turn them off for that chat. Muting the chat also suppresses ping alerts, without changing its ping setting. Settings follow your account, but browser permission must be granted on each browser/device. Permission can also be revoked in browser settings. Notifications may expose the message on your device's screen; spoilers are hidden. The chat must remain open and signed in; this is not background push, and browser/OS support and Google Sites embed permissions vary. If permission is blocked in the embed, try the Firebase Hosting URL directly. Multiple open tabs may each show an alert.
 - **Mute a room or DM:** open the conversation and select **Mute notifications**. Muted notifications are still stored but are hidden from the list, count, and in-app alerts until you unmute. They still count toward Firestore usage. The setting is private to your account and follows you across devices.
 - **Reply and delete:** reply to a message or delete your own messages.
-- **Settings and profiles:** change your username, optional display name, bio, custom text status and profile-picture HTTPS link, or dark mode. Click a name on a message, DM heading, or room member list to view the profile. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
+- **Settings and profiles:** change your username, optional display name, bio, custom text status, profile-picture HTTPS link, dark mode, and color theme. Click a name on a message, DM heading, or room member list to view the profile. These settings follow your account. The custom status is not automatic online/offline presence. Change your passcode using your current passcode. Enable **Searchable for DMs** and provide a first and last name to appear in people search. This is off by default. Turning it off deletes your directory entry and names; you must re-enter them to opt in again.
 - **Images:** select **Image** beside the message box and paste a direct HTTPS image link, optionally with a message. The image remains available only as long as its external host serves it; deleting a message does not delete the hosted file.
 - **Resize chat:** drag the divider between the conversation list and chat, or focus it and use the left and right arrow keys.
 - **Formatting:** select text, choose **Format** beside Send, and use the bold, italic, underline, strikethrough, or spoiler button. Spoilers are hidden until clicked, including in notification and reply previews, but they are not encrypted.
 
 The searchable directory, including opted-in first and last names and usernames,
-is visible to all signed-in users. Each people search runs three Firestore
-queries and counts toward Firestore usage. Search opt-out removes the directory
+is visible to all signed-in users. Single-word searches run three Firestore
+queries; full-name searches query each possible first/last-name boundary. These
+queries count toward Firestore usage. Search opt-out removes the directory
 entry but does not prevent someone from finding or guessing your username,
 seeing it in a shared chat, or sending you a DM by exact username. People may
 retain information they saw before you opted out.

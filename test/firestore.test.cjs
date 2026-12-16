@@ -276,6 +276,18 @@ test("Firestore rules protect username changes and permit valid image messages",
     update("users/alice/notificationSettings/room", { muted: "yes" })
   ]);
   assert.equal(result.status, 403, result.body);
+  result = await commit(alice, [
+    update("users/alice/notificationSettings/room", { pingAlerts: true }, { mask: true })
+  ]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(alice, [
+    update("users/alice/notificationSettings/room", { pingAlerts: "yes" }, { mask: true })
+  ]);
+  assert.equal(result.status, 403, result.body);
+  result = await commit(token("bob"), [
+    update("users/alice/notificationSettings/room", { pingAlerts: false }, { mask: true })
+  ]);
+  assert.equal(result.status, 403, result.body);
   result = await commit(alice, [{ delete: `${root}/users/alice/notificationSettings/room` }]);
   assert.equal(result.status, 200, result.body);
   result = await commit(alice, [update("usernames/bob", { uid: "alice" })]);
@@ -311,6 +323,10 @@ test("Firestore rules protect username changes and permit valid image messages",
   assert.equal(result.status, 403, result.body);
   result = await commit(alice, [update("users/alice", { bio: "Hello" }, { mask: true })]);
   assert.equal(result.status, 200, result.body);
+  result = await commit(alice, [update("users/alice", { colorTheme: "gold" }, { mask: true })]);
+  assert.equal(result.status, 200, result.body);
+  result = await commit(alice, [update("users/alice", { colorTheme: "invalid" }, { mask: true })]);
+  assert.equal(result.status, 403, result.body);
   result = await commit(alice, [update("users/alice", { bio: "a".repeat(301) }, { mask: true })]);
   assert.equal(result.status, 403, result.body);
   result = await commit(token("bob"), [update("users/alice", { bio: "Changed" }, { mask: true })]);

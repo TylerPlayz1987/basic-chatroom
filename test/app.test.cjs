@@ -108,8 +108,11 @@ function createApp(location = { hostname: "localhost", search: "" }) {
         const field = target.constraints.find((constraint) => constraint.order)?.order;
         const start = target.constraints.find((constraint) => constraint.start)?.start;
         const end = target.constraints.find((constraint) => constraint.end)?.end;
+        const equality = target.constraints.find((constraint) => constraint.operator === "==");
         const results = [...docs.entries()]
-          .filter(([key, data]) => key.startsWith("userDirectory/") && data[field] >= start && data[field] <= end)
+          .filter(([key, data]) => key.startsWith("userDirectory/")
+            && (!equality || data[equality.field] === equality.value)
+            && data[field] >= start && data[field] <= end)
           .slice(0, 10)
           .map(([key]) => snapshot(key));
         return { docs: results };
@@ -140,7 +143,8 @@ function createApp(location = { hostname: "localhost", search: "" }) {
       listeners.push(listener);
       return () => { listener.closed = true; };
     },
-    setDoc: async (key, value) => docs.set(key, value),
+    setDoc: async (key, value, options) => docs.set(key, options?.merge
+      ? { ...docs.get(key), ...value } : value),
     deleteDoc: async (key) => {
       if (deleteError) throw deleteError;
       docs.delete(key);
@@ -213,6 +217,24 @@ test("emulator mode uses the demo project and rejects non-local hosts", () => {
   assert.throws(() => createApp({ hostname: "example.com", search: "?emulator=1" }), /only available on localhost/);
 });
 
+test("composer never navigates when its script has not finished loading", () => {
+  const html = readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const bootstrap = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)[1];
+  const form = new Element("form");
+  const status = new Element("p");
+  vm.runInNewContext(bootstrap, {
+    document: { querySelector: (selector) => selector === "#message-form" ? form : status }
+  });
+  let prevented = false;
+  form.handlers.submit({ currentTarget: form, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.match(status.textContent, /did not finish loading/);
+  form.dataset.ready = "true";
+  status.textContent = "";
+  form.handlers.submit({ currentTarget: form, preventDefault() {} });
+  assert.equal(status.textContent, "");
+});
+
 async function signIn(app) {
   await app.element("#auth-form").handlers.submit({
     preventDefault() {},
@@ -222,7 +244,9 @@ async function signIn(app) {
 
 function emitSettings(app, settings = []) {
   const listener = app.listeners.find((item) => item.target.path === "users/alice/notificationSettings");
-  listener.next({ forEach: (callback) => settings.forEach(({ id, muted }) => callback({ id, data: () => ({ muted }) })) });
+  listener.next({ forEach: (callback) => settings.forEach(({ id, muted, pingAlerts }) => callback({
+    id, data: () => ({ muted, pingAlerts })
+  })) });
 }
 
 function emitNotifications(app, unread, notifications, fromCache = false) {
@@ -241,14 +265,17 @@ test("profile changes reserve the new username and reject a taken name", async (
   app.element("#settings-bio").value = "Hello from Alice";
   app.element("#settings-photo-url").value = "https://example.com/avatar.png";
   app.element("#settings-dark-mode").checked = true;
+  app.element("#settings-color-theme").value = "purple";
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
   assert.equal(app.docs.has("usernames/alice"), false);
   assert.equal(app.docs.get("usernames/new_name").uid, "alice");
   assert.equal(app.docs.get("users/alice").displayName, "Alice");
   assert.equal(app.docs.get("users/alice").customStatus, "Building things");
   assert.equal(app.docs.get("users/alice").bio, "Hello from Alice");
+  assert.equal(app.docs.get("users/alice").colorTheme, "purple");
   assert.match(app.element("#current-user").textContent, /Building things/);
   assert.equal(app.document.documentElement.dataset.theme, "dark");
+  assert.equal(app.document.documentElement.dataset.colorTheme, "purple");
 
   app.element("#settings-username").value = "bob";
   await app.element("#profile-form").handlers.submit({ preventDefault() {} });
@@ -398,6 +425,24 @@ test("people search finds opted-in name and username prefixes while exact userna
     assert.equal(results.length, 1);
     assert.match(results[0].textContent, /Robert Smith \(@bob\)/);
   }
+  for (let i = 0; i < 12; i++) {
+    app.docs.set(`userDirectory/other${i}`, {
+      username: `other${i}`, firstName: "Robert", lastName: `Another${i}`,
+      firstNameLower: "robert", lastNameLower: `another${i}`
+    });
+  }
+  for (const search of ["  ROBERT   SMITH  ", "robert smi"]) {
+    app.element("#dm-username").value = search;
+    await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+    assert.match(app.element("#dm-search-results").textContent, /Robert Smith \(@bob\)/);
+  }
+  app.docs.set("userDirectory/compound", {
+    username: "compound", firstName: "Mary Jane", lastName: "van Doe",
+    firstNameLower: "mary jane", lastNameLower: "van doe"
+  });
+  app.element("#dm-username").value = "mary jane van do";
+  await app.element("#dm-form").handlers.submit({ preventDefault() {} });
+  assert.match(app.element("#dm-search-results").textContent, /Mary Jane van Doe \(@compound\)/);
   app.docs.set("userDirectory/carol", {
     username: "carol", firstName: "李", lastName: "王",
     firstNameLower: "李", lastNameLower: "王"
@@ -706,9 +751,65 @@ test("muting rooms and DMs hides alerts and persists the setting", async () => {
   assert.equal(app.docs.get("users/alice/notificationSettings/dm").muted, true);
   emitSettings(app, [{ id: "room", muted: true }, { id: "dm", muted: true }]);
   await app.element("#toggle-conversation-notifications").handlers.click();
-  assert.equal(app.docs.has("users/alice/notificationSettings/dm"), false);
+  assert.equal(app.docs.get("users/alice/notificationSettings/dm").muted, false);
   emitSettings(app);
   assert.equal(app.element("#notification-count").textContent, "1");
+});
+
+test("ping alerts require permission, respect per-chat settings and mute, and ignore old alerts", async () => {
+  const app = createApp();
+  await signIn(app);
+  const shown = [];
+  function Notification(title, options) { shown.push({ title, options }); }
+  Notification.permission = "default";
+  Notification.requestPermission = async () => { Notification.permission = "granted"; return "granted"; };
+  app.context.window.Notification = Notification;
+  emitSettings(app);
+  emitNotifications(app, false, [{ id: "old", conversationId: "room", text: "@alice", senderName: "bob", read: false }]);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  await app.element("#toggle-ping-alerts").handlers.click();
+  assert.equal(app.docs.get("users/alice/notificationSettings/room").pingAlerts, true);
+  emitSettings(app, [{ id: "room", pingAlerts: true }]);
+  const old = { id: "old", conversationId: "room", text: "@alice", senderName: "bob", read: false };
+  const ping = { id: "new", conversationId: "room", text: "Hello @ALICE ||hidden||", senderName: "bob", read: true };
+  emitNotifications(app, false, [old, ping]);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].options.body, "Hello @ALICE [spoiler]");
+  emitNotifications(app, false, [old, ping]);
+  assert.equal(shown.length, 1);
+  emitSettings(app, [{ id: "room", muted: true, pingAlerts: true }]);
+  emitNotifications(app, false, [old, ping, { ...ping, id: "muted" }]);
+  assert.equal(shown.length, 1);
+  emitSettings(app, [{ id: "room", muted: true, pingAlerts: true }]);
+  await app.element("#toggle-conversation-notifications").handlers.click();
+  assert.deepEqual(app.docs.get("users/alice/notificationSettings/room"), { pingAlerts: true, muted: false });
+  emitSettings(app, [{ id: "room", pingAlerts: true }]);
+  await app.element("#toggle-ping-alerts").handlers.click();
+  assert.equal(app.docs.get("users/alice/notificationSettings/room").pingAlerts, false);
+});
+
+test("mention matching avoids partial usernames, email addresses, and hidden spoilers", async () => {
+  const app = createApp();
+  await signIn(app);
+  const matches = (text) => app.context.mentionsUsername(text, "alice");
+  assert.equal(matches("Hello, @Alice!"), true);
+  assert.equal(matches("@alice_123"), false);
+  assert.equal(matches("mail@alice.example"), false);
+  assert.equal(matches("||@alice||"), false);
+  assert.equal(matches("@alice and ||other||"), true);
+  vm.runInContext('activeMessages = [{ id: "m", senderId: "bob", text: "Hey @alice!" }]; renderMessages()', app.context);
+  assert.equal(app.element("#messages").children[0].classList.contains("mentioned"), true);
+});
+
+test("denied browser permission does not enable ping alerts", async () => {
+  const app = createApp();
+  await signIn(app);
+  app.context.window.Notification = { permission: "default", requestPermission: async () => "denied" };
+  emitSettings(app);
+  await app.context.openConversation({ id: "room", type: "room", name: "Room", members: ["alice", "bob"] });
+  await app.element("#toggle-ping-alerts").handlers.click();
+  assert.equal(app.docs.has("users/alice/notificationSettings/room"), false);
+  assert.match(app.element("#status").textContent, /Allow notifications/);
 });
 
 test("unread rooms and muted DMs are styled and opening them marks notifications read", async () => {
