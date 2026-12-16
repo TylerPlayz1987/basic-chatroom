@@ -36,11 +36,19 @@ import {
   where,
   writeBatch
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {
+  connectDatabaseEmulator,
+  getDatabase,
+  onValue,
+  ref,
+  set
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCt9VpVgfBJ9BQBDGo_U5ETx2ZS5cM4U-E",
   authDomain: "basic-chatroom1987.firebaseapp.com",
   projectId: "basic-chatroom1987",
+  databaseURL: "https://basic-chatroom1987-default-rtdb.firebaseio.com/",
   appId: "1:861793890487:web:140eaa434b2be76a7cdd32"
 };
 
@@ -51,10 +59,91 @@ if (useEmulators && !["localhost", "127.0.0.1"].includes(window.location.hostnam
 const app = initializeApp(useEmulators ? { ...firebaseConfig, projectId: "demo-basic-chatroom" } : firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
+const realtimeDb = getDatabase(app, useEmulators
+  ? "https://demo-basic-chatroom-default-rtdb.firebaseio.com"
+  : firebaseConfig.databaseURL);
 if (useEmulators) {
   connectAuthEmulator(auth, `http://${window.location.hostname}:9099`, { disableWarnings: true });
   connectFirestoreEmulator(db, window.location.hostname, 8080);
+  connectDatabaseEmulator(realtimeDb, window.location.hostname, 9000);
 }
+
+const warningOwnerUid = "dZ8Y99tusqeQHyMim1MM8xLww7z2";
+const quotaWarningRef = ref(realtimeDb, "quotaWarning");
+const quotaWarning = document.querySelector("#quota-warning");
+const quotaWarningText = document.querySelector("#quota-warning-text");
+const quotaControls = document.querySelector("#quota-controls");
+const quotaToggle = document.querySelector("#quota-warning-toggle");
+const quotaControlStatus = document.querySelector("#quota-control-status");
+let quotaWarningEnabled = false;
+let quotaWarningLoaded = false;
+let quotaWarningSaving = false;
+let quotaWarningDismissed = false;
+
+function updateQuotaControls() {
+  quotaControls.hidden = auth.currentUser?.uid !== warningOwnerUid;
+  quotaToggle.disabled = !quotaWarningLoaded || quotaWarningSaving;
+  quotaToggle.textContent = quotaWarningEnabled ? "Turn quota warning off" : "Turn quota warning on";
+  quotaToggle.setAttribute("aria-pressed", String(quotaWarningEnabled));
+}
+
+onValue(quotaWarningRef, (snapshot) => {
+  const value = snapshot.val();
+  if (value !== null && typeof value !== "boolean") {
+    quotaWarningLoaded = false;
+    quotaWarning.hidden = false;
+    quotaWarningText.textContent = "The chatroom's service warning could not be loaded. Please contact the site owner.";
+    quotaControlStatus.textContent = "Invalid warning data. Check the Realtime Database.";
+  } else {
+    quotaWarningLoaded = true;
+    if (value === true && !quotaWarningEnabled) quotaWarningDismissed = false;
+    quotaWarningEnabled = value === true;
+    quotaWarningText.textContent = "The chatroom has reached its daily Firebase usage limit. Some features may not work until the quota resets around midnight Pacific time. Please try again afterward.";
+    quotaWarning.hidden = !quotaWarningEnabled || quotaWarningDismissed;
+    quotaControlStatus.textContent = "";
+  }
+  updateQuotaControls();
+}, (error) => {
+  console.error("Could not load quota warning:", error);
+  quotaWarningLoaded = false;
+  quotaWarning.hidden = false;
+  quotaWarningText.textContent = "The chatroom's service warning could not be loaded. Please contact the site owner.";
+  quotaControlStatus.textContent = `Could not load warning controls. ${readableError(error)}`;
+  updateQuotaControls();
+});
+
+document.querySelector("#dismiss-quota-warning").addEventListener("click", () => {
+  quotaWarningDismissed = true;
+  quotaWarning.hidden = true;
+});
+
+quotaToggle.addEventListener("click", async () => {
+  if (auth.currentUser?.uid !== warningOwnerUid || !quotaWarningLoaded || quotaWarningSaving) return;
+  quotaWarningSaving = true;
+  quotaControlStatus.textContent = "Saving warning setting…";
+  updateQuotaControls();
+  try {
+    await set(quotaWarningRef, !quotaWarningEnabled);
+    quotaControlStatus.textContent = "Warning setting saved.";
+  } catch (error) {
+    console.error("Could not change quota warning:", error);
+    quotaControlStatus.textContent = `Could not change warning. ${readableError(error)}`;
+  } finally {
+    quotaWarningSaving = false;
+    updateQuotaControls();
+  }
+});
+
+document.querySelector("#quota-owner-sign-out").addEventListener("click", async () => {
+  try {
+    await signOut(auth);
+    resetSessionView();
+    updateQuotaControls();
+  } catch (error) {
+    console.error("Could not sign out:", error);
+    quotaControlStatus.textContent = `Could not sign out. ${readableError(error)}`;
+  }
+});
 
 const authPanel = document.querySelector("#auth-panel");
 const authForm = document.querySelector("#auth-form");
@@ -572,6 +661,11 @@ async function activateUser(user) {
     if (generation !== sessionGeneration || (authInProgress && auth.currentUser?.uid !== user.uid)) return;
     console.error("Could not initialize the chat session:", error);
     setAuthStatus(readableError(error));
+    if (user.uid === warningOwnerUid && auth.currentUser?.uid === user.uid) {
+      passcodeInput.value = "";
+      updateQuotaControls();
+      return;
+    }
     await signOut(auth);
   }
 }
@@ -1418,6 +1512,7 @@ authForm.addEventListener("submit", async (event) => {
       await finishProfileSetup(setupUser, username);
     } else {
       const credential = await signInWithEmailAndPassword(auth, email, passcode);
+      updateQuotaControls();
       await activateUser(credential.user);
     }
   } catch (error) {
@@ -1425,6 +1520,7 @@ authForm.addEventListener("submit", async (event) => {
     setAuthStatus(`${setupUser ? "Account setup could not finish. " : ""}${readableError(error)}`);
   } finally {
     setAuthBusy(false);
+    updateQuotaControls();
     if (auth.currentUser?.uid !== (setupUser?.uid ?? activeUid)) {
       if (auth.currentUser) await activateUser(auth.currentUser);
       else if (setupUser || activeUid) resetSessionView();
@@ -2332,6 +2428,7 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
 document.querySelector("#message-form").dataset.ready = "true";
 
 onAuthStateChanged(auth, async (user) => {
+  updateQuotaControls();
   if (authInProgress) return;
   if (!user) {
     resetSessionView();

@@ -1,0 +1,10 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "quotaWarning": {
+      ".read": true,
+      ".write": "auth != null && auth.uid === 'dZ8Y99tusqeQHyMim1MM8xLww7z2' && newData.isBoolean()"
+    }
+  }
+}

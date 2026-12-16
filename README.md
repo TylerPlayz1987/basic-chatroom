@@ -4,44 +4,53 @@ A small, real-time chat page that you can host on Firebase and embed in Google S
 
 ## Firebase changes for this update
 
-Deploy the updated **Firestore rules and indexes** before the new site: the
-status-visibility setting cannot be saved with the old rules. The GitHub
-Actions workflow deploys Hosting only, not Firestore. From this folder, run:
+The quota warning uses **Realtime Database**, separately from Firestore. In
+Firebase Console → **Build → Realtime Database**, create the default database
+in locked mode if you have not already done so. This project uses
+`https://basic-chatroom1987-default-rtdb.firebaseio.com/`.
+
+Review `database.rules.json`, then deploy its rules **before** the new site:
 
 ```sh
 firebase login
-firebase deploy --only firestore --project basic-chatroom1987
+firebase deploy --only database --project basic-chatroom1987
 ```
 
-In Firebase Console, check **Firestore Database → Indexes** and wait for the
-new `userDirectory` index to finish building. Then merge or push the site
-changes to `main` and check the GitHub Actions deployment. Alternatively deploy
-both together using the command below. No new Firebase service or paid plan is
-needed. Profiles, including bios, are readable by all signed-in users; do not
-put private information in them.
-Ask users with older chat tabs open to refresh after deployment, so older mute
-controls do not overwrite ping settings.
+This replaces the Realtime Database's existing rules. They allow everyone to
+read only the warning flag and allow only the configured owner's Authentication
+UID to change it. Then push the site changes to `main` and check the GitHub
+Actions deployment; that workflow deploys Hosting only, not database rules.
+The warning starts off and must be turned on and off manually. After signing in
+as the owner, use **Turn quota warning on**; select the button again to turn
+it off. It remains available when Firestore profile loading fails, provided
+Authentication and Realtime Database are working. Visitors can see the
+warning even before signing in. The flag is public and the warning is not
+automatic quota detection. Visitors can close the warning in their tab; it
+appears again on reload or if the owner turns it off and back on.
+
+Realtime Database has its own [free-plan limits](https://firebase.google.com/docs/database/usage/billing);
+no paid plan is required within those limits. If the warning cannot be loaded
+or changed, check its rules, connection, and Realtime Database usage.
 
 ## Deploy the latest updates
 
 1. In the Firebase Console, confirm that **Authentication → Sign-in method →
-   Email/Password** is enabled and that a Firestore database exists.
+   Email/Password** is enabled and that Firestore and Realtime Database exist.
 2. In a terminal in this folder, install the Firebase CLI if necessary
    (`npm install -g firebase-tools`), then run `firebase login` using an account
    with access to the project.
-3. Review `firestore.rules` and `firestore.indexes.json`: deploying replaces
-   the project's current rules and updates its indexes. Deploy the site, rules,
-   and indexes together:
+3. Review `firestore.rules`, `firestore.indexes.json`, and `database.rules.json`:
+   deploying replaces the project's current rules and updates its indexes.
+   Deploy the site, rules, and indexes together:
 
    ```sh
-   firebase deploy --only hosting,firestore --project basic-chatroom1987
+   firebase deploy --only hosting,firestore,database --project basic-chatroom1987
    ```
 
    If you use another project, replace the project ID with yours.
 4. Wait for any new Firestore indexes to finish building in the Firebase
    Console. Open your Firebase Hosting URL, refresh, and follow the checklist
-   below. The latest updates use the deployed Firestore rules; no new Firebase
-   service or manual data migration is needed.
+   below. No manual data migration is needed.
    Existing open chat tabs should refresh after deployment.
 5. Test sign-in, and create an account with an email, a unique username, and a
    passcode of at least 10 characters. Sign out and sign back in to check both
@@ -53,7 +62,8 @@ Existing rooms need no manual data migration: their creator is treated as the
 initial owner, and admins start with no permissions until an owner grants them.
 Public room messages are available only after joining; the public room's
 metadata, including member IDs and rejoin requests, is readable by signed-in
-users. No additional Firebase service or paid plan is required.
+users. Profiles, including bios, are readable by all signed-in users; do not
+put private information in them.
 
 No Firebase Cloud Storage bucket or paid plan is needed: the app stores image
 links, not image files. Firebase's [Spark plan limits](https://firebase.google.com/pricing)
@@ -82,6 +92,9 @@ Quota errors can have causes other than the daily free limit.
 
 Use two test accounts in separate browsers or an incognito window.
 
+- [ ] Sign in as the configured owner, turn the quota warning on, and confirm
+      it appears for a signed-out visitor and another account. Turn it off and
+      confirm it disappears. Other accounts must not see the owner controls.
 - [ ] In account A's **Settings**, add a display name, status, bio, and HTTPS
       profile picture link, then save. From account B, click A's name on a
       message or DM heading and verify the details. Clear the fields and check
@@ -151,9 +164,9 @@ Use two test accounts in separate browsers or an incognito window.
 
 ## Test locally without deploying
 
-The Firebase Emulator Suite runs a separate, temporary copy of Authentication,
-Firestore, and Hosting on your computer. It does not use your live accounts or
-data, and changes you make in it do not affect the deployed site.
+The Firebase Emulator Suite runs separate, temporary copies of Authentication,
+Firestore, Realtime Database, and Hosting on your computer. It does not use
+your live accounts or data, and changes do not affect the deployed site.
 
 1. Install Node.js, Java, and the Firebase CLI (`npm install -g firebase-tools`).
    Open a terminal in the project folder. Check the tools with `node --version`,
@@ -161,7 +174,7 @@ data, and changes you make in it do not affect the deployed site.
 2. From this folder, run:
 
    ```sh
-   firebase emulators:start --only auth,firestore,hosting --project demo-basic-chatroom
+   firebase emulators:start --only auth,firestore,database,hosting --project demo-basic-chatroom
    ```
 
 3. Open **http://127.0.0.1:5000/?emulator=1** in your browser. Use this exact
@@ -169,7 +182,9 @@ data, and changes you make in it do not affect the deployed site.
    Without it, the app connects to the configured live Firebase project.
 4. Create two test accounts using different email addresses. Open a private
    window or another browser for the second account. These addresses do not
-   have to be real; they exist only in the emulator.
+   have to be real; they exist only in the emulator. These accounts have new
+   UIDs and cannot use the owner switch; the database rules test below verifies
+   the configured owner UID.
 5. Follow the checklist above, switching between both windows to verify what
    each account sees. Open developer tools and check the console if something
    fails. Try a narrow browser window as well as a desktop-sized window.
@@ -183,13 +198,14 @@ data, and changes you make in it do not affect the deployed site.
 
    ```sh
    FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node --test test/firestore.test.cjs
+   FIREBASE_DATABASE_EMULATOR_HOST=127.0.0.1:9000 node --test test/database.test.cjs
    ```
 
 7. Press Ctrl+C in the emulator terminal to stop it. Without import/export,
    test accounts and data are cleared when the emulators stop.
 
 The emulator URL must run on `localhost` or `127.0.0.1`. If you are using a
-remote development environment, forward ports 5000, 8080, and 9099 to your
+remote development environment, forward ports 5000, 8080, 9000, and 9099 to your
 computer and open the URL above locally. The Firebase SDK is loaded from
 Google's CDN, so the browser still needs an internet connection.
 
@@ -208,12 +224,15 @@ to make changes live. Emulator tests do not publish anything.
    - `apiKey`: copy `apiKey`
    - `authDomain`: copy `authDomain`
    - `projectId`: copy `projectId`
+   - `databaseURL`: copy the URL from Realtime Database after creating it
    - `appId`: copy `appId`
 
-   Keep the property names as they are and only replace the quoted placeholder values. The Firebase snippet may include other properties; this chat does not need them. Do not paste the whole snippet or add a second `initializeApp()` call.
+   Keep the property names as they are. For another project, also replace the owner UID in both `app.js` and `database.rules.json` with the owner's Firebase Authentication UID. Do not paste the whole snippet or add a second `initializeApp()` call.
 7. In **Build → Authentication → Get started → Sign-in method**, enable **Email/Password** and save. This lets users create accounts with an email and their own passcode, and lets Firebase send passcode-reset emails.
 8. In **Build → Firestore Database**, create a database. Choose a location near your users. The deployed `firestore.rules` file supplies the access rules and `firestore.indexes.json` supplies the indexes needed for room lists.
-9. Install the Firebase CLI, sign in, and select the same project:
+9. Create a Realtime Database in locked mode. Its deployed rules allow public
+   access only to the warning flag and restrict changes to the owner UID.
+10. Install the Firebase CLI, sign in, and select the same project:
 
    ```sh
    npm install -g firebase-tools
@@ -221,10 +240,10 @@ to make changes live. Emulator tests do not publish anything.
    firebase use --add
    ```
 
-10. Deploy the site, Firestore rules, and indexes:
+11. Deploy the site, Firestore rules, indexes, and Realtime Database rules:
 
    ```sh
-   firebase deploy --only hosting,firestore
+   firebase deploy --only hosting,firestore,database
    ```
 
 Firebase prints a Hosting URL after deployment.

@@ -65,6 +65,43 @@
         pointer-events: none;
       }
 
+      #quota-warning {
+        position: fixed;
+        z-index: 20;
+        right: 12px;
+        bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+        width: min(360px, calc(100vw - 24px));
+        padding: 14px;
+        border: 2px solid #8b0000;
+        border-radius: 8px;
+        color: #fff;
+        background: #b3261e;
+        box-shadow: 0 4px 14px #0005;
+      }
+
+      #quota-warning p { margin: 0; }
+      #dismiss-quota-warning {
+        float: right;
+        margin-left: 8px;
+        padding: 4px 8px;
+        border-color: #fff;
+        color: #fff;
+        background: #8b0000;
+      }
+      #quota-controls {
+        position: fixed;
+        z-index: 21;
+        left: 12px;
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        max-width: min(300px, calc(100vw - 24px));
+        padding: 8px;
+        border: 1px solid #dadce0;
+        border-radius: 8px;
+        color: #202124;
+        background: #fff;
+      }
+      #quota-control-status { margin: 4px 0 0; }
+
       button,
       input,
       select {
@@ -704,6 +741,15 @@
     </style>
   </head>
   <body>
+    <div id="quota-warning" role="alert" hidden>
+      <button id="dismiss-quota-warning" type="button" aria-label="Dismiss warning">Close</button>
+      <p id="quota-warning-text"></p>
+    </div>
+    <section id="quota-controls" aria-label="Owner warning controls" hidden>
+      <button id="quota-warning-toggle" type="button" aria-pressed="false" disabled>Turn quota warning on</button>
+      <button id="quota-owner-sign-out" type="button">Sign out</button>
+      <p id="quota-control-status" role="status" aria-live="polite"></p>
+    </section>
     <main id="auth-panel">
       <h1>Chatroom</h1>
       <p>Create an account with an email, username, and passcode, or sign in.</p>
@@ -984,7 +1030,7 @@
       </div>
     </dialog>
 
-    <footer id="version">v0.2.5</footer>
+    <footer id="version">v0.2.6</footer>
     <script>
       document.querySelector("#message-form").addEventListener("submit", (event) => {
         event.preventDefault();

@@ -66,6 +66,10 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   const passwordCalls = [];
   const listeners = [];
   const emulatorCalls = [];
+  let realtimeListener;
+  let realtimeError;
+  let realtimeWriteError = null;
+  const realtimeWrites = [];
   let unreadFetchError = null;
   let directoryReadError = null;
   let deleteError = null;
@@ -83,8 +87,22 @@ function createApp(location = { hostname: "localhost", search: "" }) {
     },
     getAuth: () => auth,
     getFirestore: () => ({}),
+    getDatabase: () => ({}),
+    ref: (database, path) => path,
+    onValue: (target, next, error) => {
+      realtimeListener = next;
+      realtimeError = error;
+      next({ val: () => null });
+      return () => {};
+    },
+    set: async (target, value) => {
+      if (realtimeWriteError) throw realtimeWriteError;
+      realtimeWrites.push([target, value]);
+      realtimeListener({ val: () => value });
+    },
     connectAuthEmulator: (instance, url) => emulatorCalls.push(["auth", url]),
     connectFirestoreEmulator: (instance, host, port) => emulatorCalls.push(["firestore", host, port]),
+    connectDatabaseEmulator: (instance, host, port) => emulatorCalls.push(["database", host, port]),
     onAuthStateChanged: () => {},
     signInWithEmailAndPassword: async () => {
       auth.currentUser = user;
@@ -202,13 +220,16 @@ function createApp(location = { hostname: "localhost", search: "" }) {
   });
   vm.runInContext(source, context);
   return {
-    context, docs, batches, transactionWrites, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, element: getElement,
+    context, docs, batches, transactionWrites, listeners, passwordCalls, emulatorCalls, document, formatButtons, auth, realtimeWrites, element: getElement,
     onReauthenticate(callback) { reauthenticate = callback; },
     failUnreadFetch(error) { unreadFetchError = error; },
     failDirectoryRead(error) { directoryReadError = error; },
     failDelete(error) { deleteError = error; },
     failBatch(error) { batchError = error; },
-    failTransaction(error) { transactionError = error; }
+    failTransaction(error) { transactionError = error; },
+    emitWarning(value) { realtimeListener({ val: () => value }); },
+    failWarningRead(error) { realtimeError(error); },
+    failWarningWrite(error) { realtimeWriteError = error; }
   };
 }
 
@@ -217,9 +238,47 @@ test("emulator mode uses the demo project and rejects non-local hosts", () => {
   assert.deepEqual(app.emulatorCalls, [
     ["project", "demo-basic-chatroom"],
     ["auth", "http://127.0.0.1:9099"],
-    ["firestore", "127.0.0.1", 8080]
+    ["firestore", "127.0.0.1", 8080],
+    ["database", "127.0.0.1", 9000]
   ]);
   assert.throws(() => createApp({ hostname: "example.com", search: "?emulator=1" }), /only available on localhost/);
+});
+
+test("quota warning is shared with visitors and only the owner can use the toggle", async () => {
+  const app = createApp();
+  assert.equal(app.element("#quota-warning").hidden, true);
+  assert.equal(app.element("#quota-controls").hidden, true);
+  app.emitWarning(true);
+  assert.equal(app.element("#quota-warning").hidden, false);
+  assert.match(app.element("#quota-warning-text").textContent, /midnight Pacific time/);
+  app.element("#dismiss-quota-warning").handlers.click();
+  assert.equal(app.element("#quota-warning").hidden, true);
+  app.emitWarning(true);
+  assert.equal(app.element("#quota-warning").hidden, true);
+  app.emitWarning(false);
+  app.emitWarning(true);
+  assert.equal(app.element("#quota-warning").hidden, false);
+  await app.element("#quota-warning-toggle").handlers.click();
+  assert.equal(app.realtimeWrites.length, 0);
+
+  app.auth.currentUser = { uid: "dZ8Y99tusqeQHyMim1MM8xLww7z2" };
+  app.context.updateQuotaControls();
+  assert.equal(app.element("#quota-controls").hidden, false);
+  await app.element("#quota-warning-toggle").handlers.click();
+  assert.deepEqual(app.realtimeWrites[0], ["quotaWarning", false]);
+  assert.equal(app.element("#quota-warning").hidden, true);
+  await app.element("#quota-warning-toggle").handlers.click();
+  assert.deepEqual(app.realtimeWrites[1], ["quotaWarning", true]);
+  assert.equal(app.element("#quota-warning").hidden, false);
+
+  app.failWarningWrite(new Error("Connection failed"));
+  await app.element("#quota-warning-toggle").handlers.click();
+  assert.match(app.element("#quota-control-status").textContent, /Connection failed/);
+  assert.equal(app.element("#quota-warning").hidden, false);
+  app.failWarningRead(new Error("Permission denied"));
+  assert.equal(app.element("#quota-warning").hidden, false);
+  assert.match(app.element("#quota-warning-text").textContent, /could not be loaded/);
+  assert.equal(app.element("#quota-warning-toggle").disabled, true);
 });
 
 test("composer never navigates when its script has not finished loading", () => {

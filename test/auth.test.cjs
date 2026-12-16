@@ -41,6 +41,10 @@ function createApp(initialProfile, overrides = {}) {
     initializeApp: () => ({}),
     getAuth: () => auth,
     getFirestore: () => ({}),
+    getDatabase: () => ({}),
+    ref: (database, path) => path,
+    onValue: (target, next) => { next({ val: () => null }); return () => {}; },
+    set: async () => {},
     onAuthStateChanged: (instance, listener) => { authListener = listener; },
     signInWithEmailAndPassword: async (auth, email, password) => {
       calls.push(["signin", email, password]);
@@ -123,6 +127,25 @@ for (const action of ["signin", "create"]) {
     }
   });
 }
+
+test("owner can use warning controls if Firestore profile loading is exhausted", async () => {
+  const app = createApp(null, {
+    getDoc: async () => { throw Object.assign(new Error("Quota exceeded"), { code: "resource-exhausted" }); }
+  });
+  app.user.uid = "dZ8Y99tusqeQHyMim1MM8xLww7z2";
+  app.element("#email").value = "owner@example.com";
+  app.element("#passcode").value = "long-passcode";
+  await app.element("#auth-form").handlers.submit({ preventDefault() {}, submitter: { value: "signin" } });
+  assert.equal(app.auth.currentUser, app.user);
+  assert.equal(app.element("#auth-panel").hidden, false);
+  assert.equal(app.element("#quota-controls").hidden, false);
+  assert.equal(app.element("#quota-warning-toggle").disabled, false);
+  assert.match(app.element("#auth-status").textContent, /usage limit/);
+  assert.equal(app.element("#passcode").value, "");
+  await app.element("#quota-owner-sign-out").handlers.click();
+  assert.equal(app.auth.currentUser, null);
+  assert.equal(app.element("#quota-controls").hidden, true);
+});
 
 test("short passcodes are accepted for sign-in but not account creation", async () => {
   const app = createApp({ username: "member" });
