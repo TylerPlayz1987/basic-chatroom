@@ -81,6 +81,7 @@ const notificationCount = document.querySelector("#notification-count");
 const notificationStatus = document.querySelector("#notification-status");
 const markAllReadButton = document.querySelector("#mark-all-read");
 const muteConversationButton = document.querySelector("#toggle-conversation-notifications");
+const pingAlertsButton = document.querySelector("#toggle-ping-alerts");
 const settingsDialog = document.querySelector("#settings-dialog");
 const profileForm = document.querySelector("#profile-form");
 const settingsUsername = document.querySelector("#settings-username");
@@ -89,6 +90,7 @@ const settingsCustomStatus = document.querySelector("#settings-custom-status");
 const settingsBio = document.querySelector("#settings-bio");
 const settingsPhotoUrl = document.querySelector("#settings-photo-url");
 const settingsDarkMode = document.querySelector("#settings-dark-mode");
+const settingsColorTheme = document.querySelector("#settings-color-theme");
 const settingsSearchable = document.querySelector("#settings-searchable");
 const settingsSearchableNames = document.querySelector("#settings-searchable-names");
 const settingsFirstName = document.querySelector("#settings-first-name");
@@ -149,6 +151,7 @@ let notificationSettingsLoaded = false;
 let unreadNotificationsLoaded = false;
 let markingAllRead = false;
 let updatingMute = false;
+let updatingPingAlerts = false;
 let leavingRoom = false;
 let pendingLeaveRoomId = null;
 let pendingDeleteMessage = null;
@@ -163,6 +166,7 @@ let imageLinkBeforeEdit = "";
 let imageLinkConfirmed = false;
 let firstNotificationSnapshot = true;
 const mutedConversations = new Set();
+const pingAlertConversations = new Set();
 const pendingConversationReads = new Set();
 const profileCache = new Map();
 const extraProfileUnsubscribers = new Map();
@@ -226,6 +230,13 @@ function validImageUrl(value) {
 
 function hideSpoilers(text) {
   return text.replace(/\|\|[\s\S]+?\|\|/g, "[spoiler]");
+}
+
+function mentionsUsername(text, username) {
+  if (typeof text !== "string" || !username) return false;
+  const visibleText = text.replace(/\|\|[\s\S]+?\|\|/g, "");
+  const mentions = visibleText.matchAll(/(?:^|[^a-z0-9_@])@([a-z0-9_]{3,20})(?![a-z0-9_])/gi);
+  return [...mentions].some((match) => match[1].toLowerCase() === username.toLowerCase());
 }
 
 function renderEmphasis(container, text, appendPlain) {
@@ -333,6 +344,7 @@ function applyProfile(profile) {
   profileCache.set(currentUser.uid, profile);
   currentUserLabel.textContent = profileLabel(currentUser.uid);
   document.documentElement.dataset.theme = profile.darkMode ? "dark" : "light";
+  document.documentElement.dataset.colorTheme = profile.colorTheme ?? "blue";
 }
 
 function conversationTitle(conversation) {
@@ -361,6 +373,11 @@ function updateConversationView() {
   const muted = activeConversation ? mutedConversations.has(activeConversation.id) : false;
   muteConversationButton.textContent = muted ? "Unmute notifications" : "Mute notifications";
   muteConversationButton.setAttribute("aria-pressed", String(muted));
+  pingAlertsButton.hidden = !activeConversation;
+  pingAlertsButton.disabled = !activeConversation || !notificationSettingsLoaded || updatingPingAlerts;
+  const pingEnabled = activeConversation ? pingAlertConversations.has(activeConversation.id) : false;
+  pingAlertsButton.textContent = pingEnabled ? "Disable ping alerts" : "Enable ping alerts";
+  pingAlertsButton.setAttribute("aria-pressed", String(pingEnabled));
   document.querySelector("#open-room-settings").hidden = !isRoom;
   document.querySelector("#leave-room").hidden = !isRoom;
   document.querySelector("#conversation-description").textContent = isRoom
@@ -454,6 +471,7 @@ function resetSessionView() {
   document.querySelector("#finish-profile-setup").type = "button";
   document.querySelector("#reset-passcode").hidden = false;
   document.documentElement.dataset.theme = "light";
+  document.documentElement.dataset.colorTheme = "blue";
   if (settingsDialog.open) settingsDialog.close();
   if (roomSettingsDialog.open) roomSettingsDialog.close();
   if (discoverDialog.open) discoverDialog.close();
@@ -481,7 +499,9 @@ function resetSessionView() {
   unreadNotificationsLoaded = false;
   markingAllRead = false;
   updatingMute = false;
+  updatingPingAlerts = false;
   mutedConversations.clear();
+  pingAlertConversations.clear();
   pendingConversationReads.clear();
   retryConversationReads = false;
   notificationStatus.textContent = "";
@@ -721,6 +741,7 @@ function renderMessages({ preserveScroll = false } = {}) {
 
   for (const message of activeMessages) {
     const item = document.createElement("li");
+    item.classList.toggle("mentioned", mentionsUsername(message.text, currentProfile?.username));
     const heading = document.createElement("div");
     const name = document.createElement("button");
     const time = document.createElement("time");
@@ -897,8 +918,10 @@ function subscribeToNotificationSettings(uid) {
     collection(db, "users", uid, "notificationSettings"),
     (snapshot) => {
       mutedConversations.clear();
+      pingAlertConversations.clear();
       snapshot.forEach((setting) => {
         if (setting.data().muted === true) mutedConversations.add(setting.id);
+        if (setting.data().pingAlerts === true) pingAlertConversations.add(setting.id);
       });
       notificationSettingsLoaded = true;
       if (!notificationUnsubscribe) subscribeToNotifications();
@@ -930,9 +953,25 @@ function subscribeToNotifications() {
     if (!firstNotificationSnapshot) {
       for (const notification of nextNotifications) {
         if (!notificationItems.some((previous) => previous.id === notification.id)
-          && notificationSettingsLoaded && !notification.read
+          && notificationSettingsLoaded
           && !mutedConversations.has(notification.conversationId)) {
-          setStatus(`New message from @${notification.senderName}: ${hideSpoilers(notification.text)}`);
+          if (!notification.read) {
+            setStatus(`New message from @${notification.senderName}: ${hideSpoilers(notification.text)}`);
+          }
+          if (pingAlertConversations.has(notification.conversationId)
+            && mentionsUsername(notification.text, currentProfile?.username)
+            && window.Notification?.permission === "granted") {
+            try {
+              const alert = new window.Notification(`@${notification.senderName} mentioned you`, {
+                body: hideSpoilers(notification.text),
+                tag: `ping-${notification.id}`
+              });
+              alert.onclick = () => window.focus();
+            } catch (error) {
+              console.error("Could not display ping alert:", error);
+              setStatus(`Could not display ping alert. ${readableError(error)}`);
+            }
+          }
         }
       }
     }
@@ -1043,7 +1082,8 @@ function renderNotifications() {
     const conversation = conversationCache.get(notification.conversationId);
     button.type = "button";
     button.classList.toggle("unread", !notification.read);
-    button.textContent = `${notification.senderName} in ${conversation ? conversationTitle(conversation) : "a conversation"}: ${hideSpoilers(notification.text)}`;
+    const ping = mentionsUsername(notification.text, currentProfile?.username) ? "Mention: " : "";
+    button.textContent = `${ping}${notification.senderName} in ${conversation ? conversationTitle(conversation) : "a conversation"}: ${hideSpoilers(notification.text)}`;
     button.addEventListener("click", async () => {
       try {
         await updateDoc(doc(db, "users", currentUser.uid, "notifications", notification.id), {
@@ -1440,6 +1480,7 @@ document.querySelector("#open-settings").addEventListener("click", async () => {
   settingsBio.value = currentProfile.bio ?? "";
   settingsPhotoUrl.value = currentProfile.photoUrl ?? "";
   settingsDarkMode.checked = currentProfile.darkMode ?? false;
+  settingsColorTheme.value = currentProfile.colorTheme ?? "blue";
   settingsSearchable.checked = false;
   settingsSearchable.disabled = true;
   settingsFirstName.value = "";
@@ -1490,6 +1531,7 @@ profileForm.addEventListener("submit", async (event) => {
   const bio = settingsBio.value.trim();
   const photoUrl = settingsPhotoUrl.value.trim();
   const darkMode = settingsDarkMode.checked;
+  const colorTheme = settingsColorTheme.value;
   const searchable = settingsSearchable.checked;
   const firstName = settingsFirstName.value.trim();
   const lastName = settingsLastName.value.trim();
@@ -1497,6 +1539,10 @@ profileForm.addEventListener("submit", async (event) => {
   const settingsLoad = settingsLoadGeneration;
   if (!validUsername(username)) {
     profileStatus.textContent = "Username must be 3–20 lowercase letters, numbers, or underscores.";
+    return;
+  }
+  if (!["red", "orange", "yellow", "blue", "green", "purple", "pink", "gold"].includes(colorTheme)) {
+    profileStatus.textContent = "Choose a valid color theme.";
     return;
   }
   if (displayName.length > 40 || customStatus.length > 100 || bio.length > 300 || (photoUrl && !validImageUrl(photoUrl))) {
@@ -1540,7 +1586,7 @@ profileForm.addEventListener("submit", async (event) => {
         transaction.set(newNameRef, { uid });
         transaction.delete(doc(db, "usernames", previousProfile.username));
       }
-      const changes = { username, displayName, customStatus, bio, photoUrl, darkMode };
+      const changes = { username, displayName, customStatus, bio, photoUrl, darkMode, colorTheme };
       transaction.update(userRef, changes);
       if (searchable) {
         transaction.set(directoryRef, {
@@ -1647,14 +1693,43 @@ muteConversationButton.addEventListener("click", async () => {
   updateConversationView();
   try {
     const reference = doc(db, "users", uid, "notificationSettings", conversationId);
-    if (muted) await deleteDoc(reference);
-    else await setDoc(reference, { muted: true });
+    await setDoc(reference, { muted: !muted }, { merge: true });
     if (currentUser?.uid === uid) setStatus(muted ? "Notifications unmuted." : "Notifications muted.");
   } catch (error) {
     console.error("Could not change notification settings:", error);
     if (currentUser?.uid === uid) setStatus(`Could not change notification settings. ${readableError(error)}`);
   } finally {
     updatingMute = false;
+    updateConversationView();
+  }
+});
+
+pingAlertsButton.addEventListener("click", async () => {
+  if (!currentUser || !activeConversation || !notificationSettingsLoaded || updatingPingAlerts) return;
+  const uid = currentUser.uid;
+  const conversationId = activeConversation.id;
+  const enabled = pingAlertConversations.has(conversationId);
+  updatingPingAlerts = true;
+  updateConversationView();
+  try {
+    if (!enabled) {
+      if (!window.Notification) throw new Error("This browser does not support notifications here. Try the hosted site directly.");
+      const permission = window.Notification.permission === "default"
+        ? await window.Notification.requestPermission() : window.Notification.permission;
+      if (permission !== "granted") throw new Error("Allow notifications in your browser settings to enable ping alerts.");
+      if (currentUser?.uid !== uid || activeConversation?.id !== conversationId) {
+        throw new Error("Your session or conversation changed. Try again.");
+      }
+    }
+    await setDoc(doc(db, "users", uid, "notificationSettings", conversationId), {
+      pingAlerts: !enabled
+    }, { merge: true });
+    if (currentUser?.uid === uid) setStatus(enabled ? "Ping alerts disabled." : "Ping alerts enabled for this chat.");
+  } catch (error) {
+    console.error("Could not change ping alerts:", error);
+    if (currentUser?.uid === uid) setStatus(`Could not change ping alerts. ${readableError(error)}`);
+  } finally {
+    updatingPingAlerts = false;
     updateConversationView();
   }
 });
@@ -1987,7 +2062,7 @@ dmUsernameInput.addEventListener("input", () => {
 
 document.querySelector("#dm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const search = dmUsernameInput.value.trim().toLowerCase();
+  const search = dmUsernameInput.value.trim().toLowerCase().replace(/\s+/g, " ");
   const generation = sessionGeneration;
   const searchId = ++dmSearchGeneration;
   dmSearchResults.replaceChildren();
@@ -1998,11 +2073,17 @@ document.querySelector("#dm-form").addEventListener("submit", async (event) => {
   dmSearchStatus.textContent = "Searching…";
   try {
     const directory = collection(db, "userDirectory");
-    const results = await Promise.all(["username", "firstNameLower", "lastNameLower"].map((field) => (
-      getDocsFromServer(query(
-        directory, orderBy(field), startAt(search), endAt(`${search}\u{10ffff}`), limit(10)
+    const searches = search.includes(" ")
+      ? [...search.matchAll(/ /g)].map(({ index }) => query(
+        directory,
+        where("firstNameLower", "==", search.slice(0, index)),
+        orderBy("lastNameLower"), startAt(search.slice(index + 1)),
+        endAt(`${search.slice(index + 1)}\u{10ffff}`), limit(10)
       ))
-    )));
+      : ["username", "firstNameLower", "lastNameLower"].map((field) => query(
+        directory, orderBy(field), startAt(search), endAt(`${search}\u{10ffff}`), limit(10)
+      ));
+    const results = await Promise.all(searches.map((searchQuery) => getDocsFromServer(searchQuery)));
     if (generation !== sessionGeneration || searchId !== dmSearchGeneration) return;
     const matches = new Map();
     for (const result of results) {
@@ -2231,6 +2312,7 @@ document.querySelector("#message-form").addEventListener("submit", async (event)
     sendButton.disabled = false;
   }
 });
+document.querySelector("#message-form").dataset.ready = "true";
 
 onAuthStateChanged(auth, async (user) => {
   if (authInProgress) return;

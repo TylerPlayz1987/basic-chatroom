@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "userDirectory",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "firstNameLower", "order": "ASCENDING" },
+        { "fieldPath": "lastNameLower", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "conversations",
       "queryScope": "COLLECTION",
       "fields": [

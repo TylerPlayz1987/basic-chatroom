@@ -6,10 +6,45 @@
     <title>Chatroom</title>
     <style>
       :root {
+        --accent: #1557b0;
+        --accent-contrast: #fff;
+        --accent-link: #1557b0;
+        --accent-link-dark: #8ab4f8;
+        --accent-soft: #e8f0fe;
+        --accent-soft-dark: #34445c;
         color-scheme: light;
         font-family: system-ui, sans-serif;
         color: #202124;
         background: #f8f9fa;
+      }
+
+      html[data-color-theme="red"] {
+        --accent: #b3261e; --accent-link: #a21d16; --accent-link-dark: #ffb4a9;
+        --accent-soft: #fce8e6; --accent-soft-dark: #5b3633;
+      }
+      html[data-color-theme="orange"] {
+        --accent: #a83b00; --accent-link: #963500; --accent-link-dark: #ffbd96;
+        --accent-soft: #fff0e5; --accent-soft-dark: #5d4031;
+      }
+      html[data-color-theme="yellow"] {
+        --accent: #fbbc04; --accent-contrast: #202124; --accent-link: #725500; --accent-link-dark: #fdd663;
+        --accent-soft: #fff8d8; --accent-soft-dark: #554b29;
+      }
+      html[data-color-theme="green"] {
+        --accent: #137333; --accent-link: #12652e; --accent-link-dark: #81d995;
+        --accent-soft: #e3f4e7; --accent-soft-dark: #304d36;
+      }
+      html[data-color-theme="purple"] {
+        --accent: #7627a5; --accent-link: #6a2495; --accent-link-dark: #d7b4ff;
+        --accent-soft: #f2e7fb; --accent-soft-dark: #4a3858;
+      }
+      html[data-color-theme="pink"] {
+        --accent: #a60055; --accent-link: #97004d; --accent-link-dark: #ffb0d1;
+        --accent-soft: #fce7f1; --accent-soft-dark: #583748;
+      }
+      html[data-color-theme="gold"] {
+        --accent: #d3a21a; --accent-contrast: #202124; --accent-link: #705100; --accent-link-dark: #ebca70;
+        --accent-soft: #faf0cf; --accent-soft-dark: #54482e;
       }
 
       * {
@@ -41,8 +76,8 @@
       }
 
       button {
-        color: #fff;
-        background: #1a73e8;
+        color: var(--accent-contrast);
+        background: var(--accent);
         cursor: pointer;
       }
 
@@ -200,11 +235,26 @@
 
       .conversation-list button:hover,
       .conversation-list button.selected {
-        background: #e8f0fe;
+        background: var(--accent-soft);
       }
 
       .conversation-list button.unread {
         font-weight: 700;
+      }
+
+      .conversation-list button.unread::before {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        margin-right: 7px;
+        border-radius: 50%;
+        background: var(--accent-link);
+        vertical-align: middle;
+        content: "";
+      }
+
+      html[data-theme="dark"] .conversation-list button.unread::before {
+        background: var(--accent-link-dark);
       }
 
       .conversation-list button.muted {
@@ -249,6 +299,16 @@
         border-bottom: 0;
       }
 
+      #messages li.mentioned {
+        padding: 8px;
+        border-left: 3px solid var(--accent);
+        background: var(--accent-soft);
+      }
+
+      html[data-theme="dark"] #messages li.mentioned {
+        background: var(--accent-soft-dark);
+      }
+
       .message-heading {
         justify-content: flex-start;
         color: #5f6368;
@@ -281,7 +341,7 @@
 
       .reply-quote {
         padding: 5px 8px;
-        border-left: 3px solid #1a73e8;
+        border-left: 3px solid var(--accent);
         color: #5f6368;
         font-size: 0.85rem;
       }
@@ -292,7 +352,7 @@
         margin-bottom: 6px;
         padding: 7px;
         border-radius: 5px;
-        background: #e8f0fe;
+        background: var(--accent-soft);
       }
 
       #message-form {
@@ -305,14 +365,14 @@
       .profile-link {
         padding: 0;
         border: 0;
-        color: #1a73e8;
+        color: var(--accent-link);
         background: transparent;
         font-weight: bold;
         text-align: left;
       }
 
       html[data-theme="dark"] .profile-link {
-        color: #8ab4f8;
+        color: var(--accent-link-dark);
       }
 
       #profile-picture {
@@ -417,7 +477,7 @@
 
       #settings-searchable:checked,
       html[data-theme="dark"] #settings-searchable:checked {
-        background: #1a73e8;
+        background: var(--accent);
       }
 
       #room-settings-dialog label {
@@ -508,7 +568,7 @@
       html[data-theme="dark"] .conversation-list button.selected,
       html[data-theme="dark"] #notification-list button.unread,
       html[data-theme="dark"] #reply-preview {
-        background: #34445c;
+        background: var(--accent-soft-dark);
       }
 
       html[data-theme="dark"] #messages,
@@ -548,8 +608,8 @@
       }
 
       #notification-list button.unread {
-        border-color: #1a73e8;
-        background: #e8f0fe;
+        border-color: var(--accent);
+        background: var(--accent-soft);
       }
 
       dialog {
@@ -659,7 +719,7 @@
       <div class="layout">
         <aside>
           <form id="dm-form">
-            <input id="dm-username" autocomplete="off" placeholder="Search people (press Enter)" aria-label="Username or name for a direct message" required>
+            <input id="dm-username" autocomplete="off" maxlength="121" placeholder="Search people (press Enter)" aria-label="Username or name for a direct message" required>
             <button id="start-dm" type="button">Start DM with exact username</button>
           </form>
           <p id="dm-search-status" role="status" aria-live="polite"></p>
@@ -680,6 +740,7 @@
               <h2 id="conversation-title"></h2>
               <div class="topbar-actions">
                 <button id="toggle-conversation-notifications" type="button" aria-pressed="false" disabled>Mute notifications</button>
+                <button id="toggle-ping-alerts" type="button" aria-pressed="false" disabled>Enable ping alerts</button>
                 <button id="open-room-settings" type="button" hidden>Room settings</button>
                 <button id="leave-room" type="button" hidden>Leave room</button>
               </div>
@@ -699,7 +760,7 @@
                 <button type="button" data-format="||">Spoiler</button>
               </div>
               <button id="open-image-link" type="button" aria-label="Add image link">Image</button>
-              <input id="message" maxlength="500" placeholder="Write a message…" aria-label="Message" autocomplete="off">
+              <input id="message" maxlength="500" placeholder="Write a message… (@username to ping)" aria-label="Message" autocomplete="off">
               <button id="toggle-format" type="button" aria-controls="format-picker" aria-expanded="false">Format</button>
               <button id="send" type="submit">Send</button>
             </form>
@@ -850,6 +911,18 @@
         <label class="checkbox-label">
           <input id="settings-dark-mode" type="checkbox"> Dark mode
         </label>
+        <label>Color theme
+          <select id="settings-color-theme">
+            <option value="red">Red</option>
+            <option value="orange">Orange</option>
+            <option value="yellow">Yellow</option>
+            <option value="blue" selected>Blue</option>
+            <option value="green">Green</option>
+            <option value="purple">Purple</option>
+            <option value="pink">Pink</option>
+            <option value="gold">Gold</option>
+          </select>
+        </label>
         <label class="checkbox-label">
           <input id="settings-searchable" type="checkbox" role="switch"> Searchable for DMs
         </label>
@@ -883,6 +956,15 @@
     </dialog>
 
     <footer id="version">v0.2.3</footer>
-    <script type="module" src="./app.js"></script>
+    <script>
+      document.querySelector("#message-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (event.currentTarget.dataset.ready !== "true") {
+          document.querySelector("#status").textContent =
+            "Chat did not finish loading. Refresh the page and check your connection.";
+        }
+      });
+    </script>
+    <script type="module" src="./app.js?v=20261216"></script>
   </body>
 </html>

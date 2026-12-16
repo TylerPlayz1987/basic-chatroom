@@ -15,6 +15,7 @@ function createApp(initialProfile, overrides = {}) {
       elements.set(selector, {
         value: "",
         hidden: false,
+        dataset: {},
         textContent: "",
         reset() {},
         close() { this.open = false; },
